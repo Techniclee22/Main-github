@@ -1,0 +1,5 @@
+=== Driving Feature: window-picker (runId: verify-proof) ===
+  ✓ [contract-dom-ids] picker, pickBtn, pickerList, targetLabel, refreshBtn are in pillDomIds
+  ✓ [default-pick-selection] Picks readable window from candidate pool
+  ✓ [explicit-target-selection] Selected matching window when explicit focus hint supplied
+  ✓ [terminal-target-selection] Selected terminal window when focused by terminal app

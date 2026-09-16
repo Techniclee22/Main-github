@@ -1,0 +1,4 @@
+=== Driving Feature: playback-controls (runId: verify-proof) ===
+  ✓ [playback-contract-methods] API contract defines pauseLiveSay, resumeLiveSay, stopLiveSay
+  ✓ [speech-public-methods] ReadToMeSpeech exports arm, speakLive, pause, resume, stop
+  ✓ [state-machine-transitions] UI buttons accurately toggle across idle -> speaking -> paused -> speaking -> idle

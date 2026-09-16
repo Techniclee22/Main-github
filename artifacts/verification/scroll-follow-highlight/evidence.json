@@ -1,0 +1,18 @@
+{
+  "feature": "scroll-follow-highlight",
+  "runId": "verify-proof",
+  "timestamp": "2026-09-16T09:15:21.257Z",
+  "checks": [
+    {
+      "name": "scroll-contract-methods",
+      "detail": "Contract exports highlightReading, hideReadingHighlight, scrollTargetWindow",
+      "passed": true
+    },
+    {
+      "name": "scroll-fraction-detection",
+      "detail": "Calculates vertical scroll displacement fraction (0.13)",
+      "passed": true
+    }
+  ],
+  "status": "PASS"
+}

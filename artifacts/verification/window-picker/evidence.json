@@ -1,0 +1,28 @@
+{
+  "feature": "window-picker",
+  "runId": "verify-proof",
+  "timestamp": "2026-09-16T09:15:12.004Z",
+  "checks": [
+    {
+      "name": "contract-dom-ids",
+      "detail": "picker, pickBtn, pickerList, targetLabel, refreshBtn are in pillDomIds",
+      "passed": true
+    },
+    {
+      "name": "default-pick-selection",
+      "detail": "Picks readable window from candidate pool",
+      "passed": true
+    },
+    {
+      "name": "explicit-target-selection",
+      "detail": "Selected matching window when explicit focus hint supplied",
+      "passed": true
+    },
+    {
+      "name": "terminal-target-selection",
+      "detail": "Selected terminal window when focused by terminal app",
+      "passed": true
+    }
+  ],
+  "status": "PASS"
+}
