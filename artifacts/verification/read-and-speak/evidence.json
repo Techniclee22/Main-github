@@ -1,0 +1,38 @@
+{
+  "feature": "read-and-speak",
+  "runId": "verify-proof",
+  "timestamp": "2026-09-16T09:15:17.996Z",
+  "checks": [
+    {
+      "name": "column-clustering",
+      "detail": "Detected 2 columns on multi-column page",
+      "passed": true
+    },
+    {
+      "name": "reading-order",
+      "detail": "Left column text precedes right column text",
+      "passed": true
+    },
+    {
+      "name": "reflow-prose",
+      "detail": "Reflows hyphenation and replaces newlines with space",
+      "passed": true
+    },
+    {
+      "name": "quote-normalization",
+      "detail": "Preserves contractions and normalizes quotes to ASCII",
+      "passed": true
+    },
+    {
+      "name": "sentence-splitting",
+      "detail": "Splits into exactly 3 sentences with punctuation",
+      "passed": true
+    },
+    {
+      "name": "single-sentence-turns",
+      "detail": "Packs 1 sentence per speak turn so interrupts do not skip",
+      "passed": true
+    }
+  ],
+  "status": "PASS"
+}

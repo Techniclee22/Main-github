@@ -1,0 +1,3 @@
+=== Driving Feature: scroll-follow-highlight (runId: verify-proof) ===
+  ✓ [scroll-contract-methods] Contract exports highlightReading, hideReadingHighlight, scrollTargetWindow
+  ✓ [scroll-fraction-detection] Calculates vertical scroll displacement fraction (0.13)
