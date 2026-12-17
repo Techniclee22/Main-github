@@ -595,3 +595,20 @@ a {
     scroll-behavior: auto !important;
   }
 }
+
+/* Web reader (any device) */
+.rtm { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; min-height: 100vh; }
+.rtm-drag { outline: 3px dashed #0f4c4a; outline-offset: -8px; }
+.rtm-head h1 { margin: 0 0 4px; font-size: 2rem; }
+.rtm-head p { margin: 0 0 20px; opacity: 0.8; }
+.rtm-open, .rtm-controls, .rtm-paste { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.rtm-paste { flex-direction: column; align-items: stretch; }
+.rtm-paste textarea { width: 100%; font: inherit; padding: 10px; }
+.rtm button { font: inherit; border-radius: 999px; padding: 10px 18px; border: 1px solid #0f4c4a; cursor: pointer; }
+.rtm-primary { background: #0f4c4a; color: #fff; }
+.rtm-secondary { background: transparent; color: #0f4c4a; }
+.rtm-doc { font-weight: 600; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rtm-status { min-height: 1.4em; opacity: 0.8; }
+.rtm-text { font-size: 1.15rem; line-height: 1.7; white-space: normal; }
+.rtm-chunk { cursor: pointer; border-radius: 4px; }
+.rtm-current { background: #ffe9a8; }
