@@ -1,0 +1,65 @@
+/// <reference lib="webworker" />
+// Kokoro-82M in a worker so synthesis never blocks the UI.
+import { KokoroTTS } from "kokoro-js";
+
+const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
+let tts: KokoroTTS | null = null;
+let loading: Promise<void> | null = null;
+
+async function load() {
+  if (tts) return;
+  if (!loading) {
+    // WASM q4 on every device: WebGPU hung on the test box, and q4f16 produced NaN (silent) audio.
+    const gpu = false;
+    const opts = gpu ? { dtype: "fp32" as const, device: "webgpu" as const } : { dtype: "q4" as const, device: "wasm" as const };
+    loading = KokoroTTS.from_pretrained(MODEL_ID, {
+      ...opts,
+      progress_callback: (e: unknown) => postMessage({ type: "progress", event: e }),
+    })
+      .catch(async (err) => {
+        if (!gpu) throw err;
+        // WebGPU failed: fall back to WASM.
+        return KokoroTTS.from_pretrained(MODEL_ID, {
+          dtype: "q4",
+          device: "wasm",
+          progress_callback: (e: unknown) => postMessage({ type: "progress", event: e }),
+        });
+      })
+      .then((model) => {
+        tts = model;
+        postMessage({ type: "ready", device: gpu ? "webgpu-or-wasm" : "wasm" });
+      });
+  }
+  await loading;
+}
+
+let queue: Promise<void> = Promise.resolve();
+
+onmessage = (ev: MessageEvent) => {
+  const msg = ev.data as { type: string; id?: number; text?: string; voice?: string; speed?: number };
+  if (msg.type === "load") {
+    load().catch((err) => postMessage({ type: "error", error: String(err?.message || err) }));
+    return;
+  }
+  if (msg.type === "synth") {
+    queue = queue.then(async () => {
+      try {
+        await load();
+        const t0 = performance.now();
+        const audio = await tts!.generate(msg.text || "", {
+          voice: (msg.voice || "af_heart") as never,
+          speed: msg.speed ?? 1,
+        });
+        const samples = audio.audio as Float32Array;
+        const copy = new Float32Array(samples.length);
+        copy.set(samples);
+        postMessage(
+          { type: "audio", id: msg.id, samples: copy, sampleRate: audio.sampling_rate, synthMs: performance.now() - t0 },
+          [copy.buffer],
+        );
+      } catch (err) {
+        postMessage({ type: "synth-error", id: msg.id, error: String((err as Error)?.message || err) });
+      }
+    });
+  }
+};
