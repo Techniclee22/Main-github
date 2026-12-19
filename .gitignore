@@ -51,3 +51,6 @@ next-env.d.ts
 .tmp-columns.mjs
 .tmp-boxes.mjs
 scripts/fixtures/multi-page-columns.pdf
+scripts/fixtures/six-page-columns.pdf
+scripts/fixtures/sample.docx
+scripts/fixtures/sample.png

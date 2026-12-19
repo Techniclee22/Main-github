@@ -15,13 +15,7 @@ const compiled = ts.transpileModule(source, {
 const tmp = join(root, ".tmp-columns.mjs");
 writeFileSync(tmp, compiled);
 const { layoutPage, orderPageLines } = await import(tmp);
-const boxesSource = readFileSync(join(root, "src/lib/reader/boxes.ts"), "utf8");
-const boxesCompiled = ts.transpileModule(boxesSource, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-const boxesTmp = join(root, ".tmp-boxes.mjs");
-writeFileSync(boxesTmp, boxesCompiled);
-const { mergeLineBoxes } = await import(boxesTmp);
+const { mergeLineBoxes } = await import("../src/lib/reader/document.ts");
 const { writeMultiPagePdf } = await import("./fixtures/write-multipage-pdf.mjs");
 
 function item(str, x, y, width = 80) {
@@ -99,7 +93,6 @@ test("highlight boxes merge into full-line rects covering every word", () => {
   ]);
   assert.equal(merged.length, 1);
   assert.ok(merged[0].w > 0.3);
-  assert.match(merged[0].text, /Left column sentence/);
 });
 
 function writeTwoColumnPdf(path) {

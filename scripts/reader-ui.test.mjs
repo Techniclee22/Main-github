@@ -54,17 +54,25 @@ const inkBefore = await canvasInk(page);
 assert.ok(inkBefore > 0, "PDF canvas should render");
 const chunksBefore = await page.evaluate(() => window.__rtmState?.().chunks.length ?? 0);
 assert.ok(chunksBefore > 1);
+await page.waitForTimeout(400);
+const rendersBeforeSpeed = await page.evaluate(() => window.__rtmPdfRenders ?? 0);
 
+await page.locator("#rtm-read").click();
+await page.waitForFunction(() => window.__rtmState?.().status === "speaking" || window.__rtmState?.().status === "loading-voice", null, { timeout: 30000 });
 await page.selectOption("#rtm-speed", "1.25");
 await page.waitForTimeout(500);
+await page.selectOption("#rtm-speed", "1");
+await page.waitForTimeout(300);
+await page.selectOption("#rtm-speed", "0.9");
+await page.waitForTimeout(400);
 assert.equal(await page.locator("h1").innerText(), "two-column.pdf");
 assert.equal(await page.locator("#rtm-pages canvas").count(), 1);
 assert.ok((await canvasInk(page)) > 0, "PDF stayed visible after speed change");
 assert.equal(await page.evaluate(() => window.__rtmState?.().chunks.length ?? 0), chunksBefore);
-assert.equal(await page.locator("#rtm-speed").inputValue(), "1.25");
+assert.equal(await page.locator("#rtm-speed").inputValue(), "0.9");
+assert.equal(await page.evaluate(() => window.__rtmPdfRenders ?? 0), rendersBeforeSpeed, "speed change redrew the PDF canvas");
+assert.equal(await page.evaluate(() => window.__rtmPlayback?.().playbackRate ?? 1), 1);
 
-await page.selectOption("#rtm-speed", "0.9");
-await page.locator("#rtm-read").click();
 await page.waitForFunction(() => (window.__rtmPlayback?.().scheduled.length ?? 0) >= 2, null, { timeout: 60000 });
 
 const samples = [];

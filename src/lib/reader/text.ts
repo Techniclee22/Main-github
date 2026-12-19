@@ -1,4 +1,6 @@
-// Text cleanup and chunking for the web reader.
+// Plain text and Markdown become the same DocumentModel as PDF and images.
+
+import { documentFromWords, type DocumentModel, type WordToken } from "./document";
 
 const ABBREV = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Mt|vs|etc|e\.g|i\.e|No|Fig|Ch|pp|Vol|Capt|Gen|Sgt|Lt)\.)$/i;
 
@@ -46,69 +48,23 @@ export function splitSentences(paragraph: string): string[] {
   return out.filter(Boolean);
 }
 
-export type Chunk = { text: string; sentences: string[]; paragraphEnd: boolean };
-
-export function chunksFromPlainText(raw: string) {
-  return prepareDocument(raw).map((chunk) => ({ ...chunk, page: 0, boxes: [] }));
-}
-
-/**
- * Group sentences into synth chunks of up to `max` characters. Chunks are long
- * enough that the next chunk is synthesized before the current one finishes. Playback joins chunks
- * on one timeline, so chunk edges are not pauses.
- */
-export function buildChunks(paragraphs: string[], max = 320): Chunk[] {
-  const chunks: Chunk[] = [];
-  for (let p = 0; p < paragraphs.length; p += 1) {
-    const sentences = splitSentences(paragraphs[p]);
-    let buf: string[] = [];
-    let len = 0;
-    const flush = (paragraphEnd: boolean) => {
-      if (!buf.length) return;
-      chunks.push({ text: buf.join(" "), sentences: buf, paragraphEnd });
-      buf = [];
-      len = 0;
-    };
-    for (const s of sentences) {
-      const pieces = s.length > max ? hardSplit(s, max) : [s];
-      for (const piece of pieces) {
-        const limit = max;
-        if (buf.length && len + 1 + piece.length > limit) flush(false);
-        buf.push(piece);
-        len += (len ? 1 : 0) + piece.length;
-      }
-    }
-    flush(true);
-  }
-  return chunks;
-}
-
-function hardSplit(sentence: string, max: number): string[] {
-  const out: string[] = [];
-  let rest = sentence;
-  while (rest.length > max) {
-    let cut = rest.lastIndexOf(", ", max);
-    if (cut < max * 0.4) cut = rest.lastIndexOf("; ", max);
-    if (cut < max * 0.4) cut = rest.lastIndexOf(" ", max);
-    if (cut < max * 0.4) cut = max;
-    out.push(rest.slice(0, cut + 1).trim());
-    rest = rest.slice(cut + 1).trim();
-  }
-  if (rest) out.push(rest);
-  return out;
-}
-
-export function prepareDocument(raw: string): Chunk[] {
-  const chunks: Chunk[] = [];
-  for (const paragraph of reflowDocument(raw)) {
-    const sentences = splitSentences(paragraph);
-    sentences.forEach((sentence, index) => {
-      chunks.push({
-        text: sentence,
-        sentences: [sentence],
-        paragraphEnd: index === sentences.length - 1,
+export function documentFromPlainText(
+  raw: string,
+  name = "Pasted text",
+  kind: "text" | "docx" = "text",
+): DocumentModel {
+  const words: WordToken[] = [];
+  reflowDocument(raw).forEach((paragraph, paragraphId) => {
+    const parts = paragraph.split(/\s+/).filter(Boolean);
+    for (const text of parts) {
+      words.push({
+        id: words.length,
+        text,
+        page: 1,
+        box: null,
+        paragraphId,
       });
-    });
-  }
-  return chunks;
+    }
+  });
+  return documentFromWords(name, kind, [{ pageNumber: 1, kind: "flow" }], words);
 }

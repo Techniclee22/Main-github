@@ -1,18 +1,20 @@
 import { writeFileSync } from "node:fs";
 
-/** Five-page booklet: full-width title, two-column body, running footer. */
-export function writeMultiPagePdf(path) {
+/** Multi-page booklet: full-width title, two-column body, running footer. */
+export function writeMultiPagePdf(path, pageCount = 5) {
   const pageContents = [];
-  for (let page = 1; page <= 5; page += 1) {
+  for (let page = 1; page <= pageCount; page += 1) {
     const lines = [
       `BT /F1 16 Tf 72 752 Td (Booklet title page ${page}) Tj ET`,
       `BT /F1 12 Tf 72 680 Td (Page ${page} left column first sentence.) Tj ET`,
       `BT /F1 12 Tf 72 650 Td (Page ${page} left column second sentence.) Tj ET`,
       `BT /F1 12 Tf 72 620 Td (Page ${page} left column third sentence.) Tj ET`,
+      `BT /F1 12 Tf 72 590 Td (Left closer. Left continues here.) Tj ET`,
       `BT /F1 12 Tf 340 680 Td (Page ${page} right column first sentence.) Tj ET`,
       `BT /F1 12 Tf 340 650 Td (Page ${page} right column second sentence.) Tj ET`,
       `BT /F1 12 Tf 340 620 Td (Page ${page} right column third sentence.) Tj ET`,
       `BT /F1 10 Tf 250 36 Td (Running footer ${page}) Tj ET`,
+      `BT /F1 10 Tf 300 20 Td (${page}) Tj ET`,
     ];
     pageContents.push(lines.join("\n"));
   }

@@ -3,9 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { PdfPages } from "@/components/PdfPages";
-import { chunksFromPlainText } from "@/lib/reader/text";
-import type { ReaderChunk } from "@/lib/reader/boxes";
-import type { PdfPageModel } from "@/lib/reader/pdf";
+import { documentFromPlainText } from "@/lib/reader/text";
+import { sentenceText, spokenSentences, type DocumentModel } from "@/lib/reader/document";
 import { activeChunkIndex, GaplessPlayer } from "@/lib/reader/player";
 import { DEFAULT_SPEED, SPEED_OPTIONS } from "@/lib/reader/speed";
 import {
@@ -79,8 +78,8 @@ const NATURAL_LOAD_MS = 600000;
 export function DocReader() {
   const [status, setStatus] = useState<Status>("idle");
   const [docName, setDocName] = useState("");
-  const [chunks, setChunks] = useState<ReaderChunk[]>([]);
-  const [pages, setPages] = useState<PdfPageModel[]>([]);
+  const [readerDoc, setReaderDoc] = useState<DocumentModel | null>(null);
+  const [chunks, setChunks] = useState<{ text: string; paragraphEnd: boolean; page: number }[]>([]);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [current, setCurrent] = useState(-1);
   const [progress, setProgress] = useState("");
@@ -92,7 +91,6 @@ export function DocReader() {
   const [deviceVoices, setDeviceVoices] = useState<DeviceVoice[]>([]);
   const [deviceVoice, setDeviceVoice] = useState("");
   const [speed, setSpeed] = useState(DEFAULT_SPEED);
-  const [redrawToken, setRedrawToken] = useState(0);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -115,7 +113,8 @@ export function DocReader() {
   const nextId = useRef(1);
   const playerRef = useRef<GaplessPlayer | null>(null);
   const session = useRef(0);
-  const chunksRef = useRef<ReaderChunk[]>([]);
+  const chunksRef = useRef<{ text: string; paragraphEnd: boolean; page: number }[]>([]);
+  const imageUrlRef = useRef<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const engineRef = useRef<VoiceEngine>("kokoro");
   const voiceRef = useRef(DEFAULT_KOKORO_VOICE);
@@ -247,7 +246,7 @@ export function DocReader() {
       synthSpeed,
       lengthScale,
       lastSynthText,
-      pageCount: pages.length,
+      pageCount: readerDoc?.pages.length ?? 0,
       highlightCount: document.querySelectorAll(".rtm-hit.is-active, .rtm-chunk.is-active").length,
     });
     window.__rtmAudio = () => ({ ...audioUnlockState(), status, engine });
@@ -265,7 +264,7 @@ export function DocReader() {
         })),
       };
     };
-  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, pcmRms, current, pages.length, speed, synthSpeed, lengthScale, lastSynthText]);
+  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, pcmRms, current, readerDoc, speed, synthSpeed, lengthScale, lastSynthText]);
 
   useEffect(() => {
     const mobile = isAppleMobile();
@@ -474,13 +473,22 @@ export function DocReader() {
   );
 
   const loadPrepared = useCallback(
-    (nextChunks: ReaderChunk[], name: string, nextPages: PdfPageModel[] = [], doc: PDFDocumentProxy | null = null) => {
+    (model: DocumentModel, doc: PDFDocumentProxy | null = null) => {
       stop();
+      if (imageUrlRef.current && imageUrlRef.current !== model.pages[0]?.imageUrl) {
+        URL.revokeObjectURL(imageUrlRef.current);
+      }
+      imageUrlRef.current = model.pages[0]?.imageUrl ?? null;
+      const nextChunks = spokenSentences(model).map((sentence) => ({
+        text: sentence.text,
+        paragraphEnd: sentence.paragraphEnd,
+        page: sentence.page,
+      }));
       chunksRef.current = nextChunks;
       setChunks(nextChunks);
-      setPages(nextPages);
+      setReaderDoc(model);
       setPdfDoc(doc);
-      setDocName(name);
+      setDocName(model.name);
       setError(nextChunks.length ? "" : "No readable text found.");
       setStatus("idle");
       setCurrent(0);
@@ -490,7 +498,7 @@ export function DocReader() {
 
   const loadText = useCallback(
     (text: string, name = "Pasted text") => {
-      loadPrepared(chunksFromPlainText(text), name);
+      loadPrepared(documentFromPlainText(text, name, "text"));
     },
     [loadPrepared],
   );
@@ -498,18 +506,6 @@ export function DocReader() {
   useEffect(() => {
     window.__rtmLoadText = loadText;
   }, [loadText]);
-
-  useEffect(() => {
-    const redraw = () => setRedrawToken((token) => token + 1);
-    window.addEventListener("resize", redraw);
-    window.visualViewport?.addEventListener("resize", redraw);
-    document.addEventListener("visibilitychange", redraw);
-    return () => {
-      window.removeEventListener("resize", redraw);
-      window.visualViewport?.removeEventListener("resize", redraw);
-      document.removeEventListener("visibilitychange", redraw);
-    };
-  }, []);
 
   const openFile = useCallback(
     async (file: File) => {
@@ -520,7 +516,7 @@ export function DocReader() {
       try {
         if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
           const { openPdf } = await import("@/lib/reader/pdf");
-          const res = await openPdf(await file.arrayBuffer(), (info) => {
+          const res = await openPdf(await file.arrayBuffer(), file.name, (info) => {
             if (info.stage === "ocr") {
               const extra = info.detail ? ` ${info.detail}` : "";
               setProgress(`OCR page ${info.ocrPage} of ${info.ocrTotal}${extra}`);
@@ -532,12 +528,28 @@ export function DocReader() {
           });
           setProgress("");
           setProgressPct(0);
-          if (!res.chunks.length) {
+          if (!res.model.sentences.length) {
             setError("No readable text found in this PDF, even after OCR.");
             setStatus("idle");
             return;
           }
-          loadPrepared(res.chunks, file.name, res.pages, res.doc);
+          loadPrepared(res.model, res.doc);
+        } else if (/\.docx$/i.test(file.name) || file.type.includes("wordprocessingml")) {
+          const { documentFromDocx } = await import("@/lib/reader/docx");
+          const model = await documentFromDocx(await file.arrayBuffer(), file.name);
+          setProgress("");
+          setProgressPct(0);
+          loadPrepared(model);
+        } else if (file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(file.name)) {
+          const { openImage } = await import("@/lib/reader/image");
+          setProgress("Reading image");
+          const model = await openImage(file, (info) => {
+            setProgress(`OCR ${info.status} ${Math.round(info.progress * 100)}%`);
+            setProgressPct(Math.round(info.progress * 100));
+          });
+          setProgress("");
+          setProgressPct(0);
+          loadPrepared(model);
         } else {
           loadText(await file.text(), file.name);
         }
@@ -588,6 +600,12 @@ export function DocReader() {
         const f = e.dataTransfer.files?.[0];
         if (f) void openFile(f);
       }}
+      onPaste={(e) => {
+        const image = [...e.clipboardData.files].find((file) => file.type.startsWith("image/"));
+        if (!image) return;
+        e.preventDefault();
+        void openFile(image);
+      }}
     >
       <header className="rtm-head">
         <p className="rtm-kicker">Read to Me</p>
@@ -598,7 +616,7 @@ export function DocReader() {
       {!hasDoc && (
         <section className="rtm-open">
           <button className="rtm-primary" onClick={() => fileRef.current?.click()}>
-            Open PDF or text
+            Open PDF, Word, text or image
           </button>
           <button className="rtm-secondary" onClick={() => setPasteOpen((v) => !v)}>
             Paste text
@@ -610,7 +628,7 @@ export function DocReader() {
         ref={fileRef}
         id="rtm-file"
         type="file"
-        accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+        accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,image/png,image/jpeg,image/webp"
         hidden
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -649,28 +667,30 @@ export function DocReader() {
         ) : null}
       </div>
 
-      {pdfDoc && pages.length > 0 ? (
+      {readerDoc && (readerDoc.kind === "pdf" || readerDoc.kind === "image") ? (
         <PdfPages
-          doc={pdfDoc}
-          pages={pages}
-          chunks={chunks}
+          document={readerDoc}
+          pdfDoc={pdfDoc}
           current={current}
-          pageCount={pages.length}
-          redrawToken={redrawToken}
-          onSelectChunk={(index) => playFromGesture(index)}
+          onSelectSentence={(sentenceId) => playFromGesture(sentenceId)}
         />
-      ) : hasDoc ? (
+      ) : hasDoc && readerDoc ? (
         <article className="rtm-text" id="rtm-text">
-          {chunks.map((c, i) => (
-            <button
-              key={i}
-              type="button"
-              data-chunk={i}
-              className={`rtm-chunk ${i === current ? "is-active" : ""}`}
-              onClick={() => playFromGesture(i)}
-            >
-              {c.text}
-            </button>
+          {flowParagraphs(readerDoc).map((paragraph) => (
+            <p key={paragraph.id}>
+              {paragraph.sentenceIds.map((sentenceId) => (
+                <button
+                  key={sentenceId}
+                  type="button"
+                  data-chunk={sentenceId}
+                  data-sentence-id={sentenceId}
+                  className={`rtm-chunk ${sentenceId === current ? "is-active" : ""}`}
+                  onClick={() => playFromGesture(sentenceId)}
+                >
+                  {sentenceText(readerDoc, sentenceId)}{" "}
+                </button>
+              ))}
+            </p>
           ))}
         </article>
       ) : null}
@@ -790,7 +810,6 @@ export function DocReader() {
                   setSpeed(next);
                   synthCache.current.clear();
                   playerRef.current?.setPlaybackRate(1);
-                  setRedrawToken((token) => token + 1);
                   if (status === "speaking" || status === "paused") {
                     const from = Math.max(0, current);
                     playFromGesture(from);
@@ -831,4 +850,15 @@ export function DocReader() {
       )}
     </main>
   );
+}
+
+function flowParagraphs(doc: DocumentModel) {
+  const groups: { id: number; sentenceIds: number[] }[] = [];
+  for (const sentence of doc.sentences) {
+    const paragraphId = doc.words[sentence.wordStart]?.paragraphId ?? 0;
+    const last = groups[groups.length - 1];
+    if (!last || last.id !== paragraphId) groups.push({ id: paragraphId, sentenceIds: [sentence.id] });
+    else last.sentenceIds.push(sentence.id);
+  }
+  return groups;
 }

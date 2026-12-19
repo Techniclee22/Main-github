@@ -2,16 +2,21 @@
 // /tesseract so they load under Cross-Origin-Embedder-Policy: require-corp.
 
 import { createWorker, type Worker } from "tesseract.js";
-import type { PageBox } from "@/lib/reader/boxes";
+import type { NormBox } from "./document";
 
 export type OcrProgress = {
   status: string;
   progress: number;
 };
 
+export type OcrWord = {
+  text: string;
+  box: NormBox;
+};
+
 export type OcrPageResult = {
   text: string;
-  boxes: PageBox[];
+  words: OcrWord[];
   width: number;
   height: number;
 };
@@ -55,22 +60,24 @@ export async function recognizePage(
     const result = await worker.recognize(source, {}, { text: true, blocks: true });
     const width = source instanceof HTMLCanvasElement ? source.width : 1;
     const height = source instanceof HTMLCanvasElement ? source.height : 1;
-    const boxes: PageBox[] = [];
+    const words: OcrWord[] = [];
     const lines = result.data.blocks?.flatMap((block) => block.paragraphs.flatMap((paragraph) => paragraph.lines)) ?? [];
     for (const line of lines) {
       for (const word of line.words) {
         const text = word.text?.trim();
         if (!text) continue;
-        boxes.push({
+        words.push({
           text,
-          x: word.bbox.x0 / width,
-          y: word.bbox.y0 / height,
-          w: Math.max(0.01, (word.bbox.x1 - word.bbox.x0) / width),
-          h: Math.max(0.01, (word.bbox.y1 - word.bbox.y0) / height),
+          box: {
+            x: word.bbox.x0 / width,
+            y: word.bbox.y0 / height,
+            w: Math.max(0.01, (word.bbox.x1 - word.bbox.x0) / width),
+            h: Math.max(0.01, (word.bbox.y1 - word.bbox.y0) / height),
+          },
         });
       }
     }
-    return { text: result.data.text?.trim() ?? "", boxes, width, height };
+    return { text: result.data.text?.trim() ?? "", words, width, height };
   } finally {
     progressHandler = null;
   }

@@ -1,10 +1,14 @@
 // Client-side PDF open, visual page data, and OCR fallback. Nothing is uploaded.
 
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
-import { attachBoxes, type PageBox, type ReaderChunk } from "@/lib/reader/boxes";
-import { recognizePage, terminateOcrWorker } from "@/lib/reader/ocr";
-import { layoutPage, readingOrderIndexes } from "@/lib/reader/columns";
-import { prepareDocument } from "@/lib/reader/text";
+import { documentFromWords, type DocumentModel, type WordToken } from "./document";
+import { recognizePage, terminateOcrWorker } from "./ocr";
+import {
+  usableCharCount,
+  wordsFromOcrBoxes,
+  wordsFromPdfPage,
+  type PdfPageWords,
+} from "./pdf-model";
 
 type Item = { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean };
 
@@ -19,109 +23,107 @@ export type PdfProgress = {
   detail?: string;
 };
 
-export type PdfPageModel = {
-  pageNumber: number;
-  width: number;
-  height: number;
-  text: string;
-  boxes: PageBox[];
-  ocr: boolean;
-};
-
 export type OpenedPdf = {
   doc: PDFDocumentProxy;
-  pages: PdfPageModel[];
-  chunks: ReaderChunk[];
-  text: string;
+  model: DocumentModel;
   ocrPages: number;
 };
 
+declare global {
+  interface Window {
+    __rtmPdfRenders?: number;
+  }
+}
+
 export async function openPdf(
   data: ArrayBuffer,
+  name: string,
   onProgress?: (progress: PdfProgress) => void,
 ): Promise<OpenedPdf> {
   installPdfPolyfills();
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
   const doc = await pdfjs.getDocument({ data: new Uint8Array(data) }).promise;
-  const pages: PdfPageModel[] = [];
-  const needsOcr: number[] = [];
+  const pages: PdfPageWords[] = [];
+  let paragraphId = 0;
+  let wordId = 0;
+  let selectableChars = 0;
 
   for (let p = 1; p <= doc.numPages; p += 1) {
     const page = await doc.getPage(p);
     const viewport = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
     const items = (content.items as Item[]).filter((it) => typeof it.str === "string");
-    const order = readingOrderIndexes(items, viewport.width, viewport.height);
-    const orderedItems = order.map((index) => items[index]);
-    const boxes = textItemBoxes(orderedItems, viewport);
-    const pageText = layoutPage(items, viewport.width, viewport.height);
+    const extracted = wordsFromPdfPage(items, viewport, p, wordId, paragraphId);
     pages.push({
       pageNumber: p,
       width: viewport.width,
       height: viewport.height,
-      text: pageText,
-      boxes,
-      ocr: false,
+      words: extracted.words,
+      selectableChars: extracted.selectableChars,
     });
-    if (usableCharCount(pageText) < MIN_TEXT_CHARS) needsOcr.push(p);
+    wordId += extracted.words.length;
+    paragraphId = extracted.nextParagraphId;
+    selectableChars += extracted.selectableChars;
     onProgress?.({ page: p, total: doc.numPages, stage: "text" });
   }
 
+  // Illustrated booklets already have selectable text. OCR only a true scan.
+  const scanned = selectableChars < MIN_TEXT_CHARS;
   let ocrPages = 0;
-  try {
-    for (let i = 0; i < needsOcr.length; i += 1) {
-      const pageNumber = needsOcr[i];
-      onProgress?.({
-        page: pageNumber,
-        total: doc.numPages,
-        stage: "ocr",
-        ocrPage: i + 1,
-        ocrTotal: needsOcr.length,
-      });
-      const page = await doc.getPage(pageNumber);
-      const canvas = await renderPage(page, 2.4);
-      const ocr = await recognizePage(canvas, (progress) => {
+  if (scanned) {
+    try {
+      for (let i = 0; i < pages.length; i += 1) {
+        const pageNumber = pages[i].pageNumber;
         onProgress?.({
           page: pageNumber,
           total: doc.numPages,
           stage: "ocr",
           ocrPage: i + 1,
-          ocrTotal: needsOcr.length,
-          detail: `${progress.status} ${Math.round(progress.progress * 100)}%`,
+          ocrTotal: pages.length,
         });
-      });
-      if (ocr.text.trim()) {
-        pages[pageNumber - 1] = {
-          ...pages[pageNumber - 1],
-          text: ocr.text,
-          boxes: orderOcrBoxes(ocr.boxes),
-          ocr: true,
-        };
-        ocrPages += 1;
+        const page = await doc.getPage(pageNumber);
+        const canvas = await renderPage(page, 2.4);
+        const ocr = await recognizePage(canvas, (progress) => {
+          onProgress?.({
+            page: pageNumber,
+            total: doc.numPages,
+            stage: "ocr",
+            ocrPage: i + 1,
+            ocrTotal: pages.length,
+            detail: `${progress.status} ${Math.round(progress.progress * 100)}%`,
+          });
+        });
+        if (ocr.words.length) {
+          const words = wordsFromOcrBoxes(
+            ocr.words.map((word) => ({ text: word.text, ...word.box })),
+            pageNumber,
+            0,
+            pageNumber * 1000,
+          );
+          pages[i] = { ...pages[i], words, selectableChars: usableCharCount(ocr.text) };
+          ocrPages += 1;
+        }
       }
+    } finally {
+      await terminateOcrWorker();
     }
-  } finally {
-    if (needsOcr.length) await terminateOcrWorker();
   }
 
-  const chunks: ReaderChunk[] = [];
-  for (const page of pages) {
-    const pageChunks = prepareDocument(page.text).map((chunk) => ({
-      ...chunk,
-      page: page.pageNumber,
-      boxes: [] as PageBox[],
-    }));
-    chunks.push(...attachBoxes(pageChunks, page.boxes));
-  }
+  const words: WordToken[] = pages.flatMap((page) => page.words);
+  const model = documentFromWords(
+    name,
+    "pdf",
+    pages.map((page) => ({
+      pageNumber: page.pageNumber,
+      kind: "pdf" as const,
+      width: page.width,
+      height: page.height,
+    })),
+    words,
+  );
 
-  return {
-    doc,
-    pages,
-    chunks,
-    text: pages.map((page) => page.text).filter(Boolean).join("\n\n"),
-    ocrPages,
-  };
+  return { doc, model, ocrPages };
 }
 
 export async function renderPdfPage(
@@ -129,6 +131,9 @@ export async function renderPdfPage(
   canvas: HTMLCanvasElement,
   cssWidth: number,
 ) {
+  if (typeof window !== "undefined") {
+    window.__rtmPdfRenders = (window.__rtmPdfRenders || 0) + 1;
+  }
   const base = page.getViewport({ scale: 1 });
   const scale = cssWidth / base.width;
   const mobile = window.innerWidth < 800;
@@ -147,37 +152,6 @@ export async function renderPdfPage(
   return task;
 }
 
-function orderOcrBoxes(boxes: PageBox[]) {
-  if (boxes.length < 4) return boxes;
-  const starts = boxes.map((box) => box.x).sort((a, b) => a - b);
-  const clusters: number[][] = [];
-  for (const start of starts) {
-    const last = clusters[clusters.length - 1];
-    if (!last || start - last[last.length - 1] > 0.08) clusters.push([start]);
-    else last.push(start);
-  }
-  const columns = clusters.filter((cluster) => cluster.length >= 2).map((cluster) => Math.min(...cluster));
-  if (columns.length < 2) return [...boxes].sort((a, b) => a.y - b.y || a.x - b.x);
-  return [...boxes].sort((a, b) => {
-    const col = (box: PageBox) => {
-      let best = 0;
-      let dist = Infinity;
-      columns.forEach((start, index) => {
-        const d = Math.abs(box.x - start);
-        if (d < dist) {
-          best = index;
-          dist = d;
-        }
-      });
-      return best;
-    };
-    const colA = col(a);
-    const colB = col(b);
-    if (colA !== colB) return colA - colB;
-    return a.y - b.y || a.x - b.x;
-  });
-}
-
 function installPdfPolyfills() {
   const mapProto = Map.prototype as Map<unknown, unknown> & {
     getOrInsertComputed?: (key: unknown, callback: (key: unknown) => unknown) => unknown;
@@ -192,10 +166,6 @@ function installPdfPolyfills() {
   }
 }
 
-function usableCharCount(text: string) {
-  return (text.match(/[\p{L}\p{N}]/gu) || []).length;
-}
-
 async function renderPage(page: PDFPageProxy, scale: number) {
   const viewport = page.getViewport({ scale });
   const canvas = document.createElement("canvas");
@@ -208,36 +178,3 @@ async function renderPage(page: PDFPageProxy, scale: number) {
   await page.render({ canvas, canvasContext, viewport }).promise;
   return canvas;
 }
-
-function textItemBoxes(
-  items: Item[],
-  viewport: {
-    width: number;
-    height: number;
-    convertToViewportPoint: (x: number, y: number) => number[];
-  },
-): PageBox[] {
-  const boxes: PageBox[] = [];
-  for (const item of items) {
-    const text = item.str.trim();
-    if (!text) continue;
-    const x = item.transform[4];
-    const y = item.transform[5];
-    const w = Math.abs(item.width) || 8;
-    const h = Math.abs(item.height) || 10;
-    // PDF user space is bottom-left. Convert both corners so the box matches the canvas.
-    const [x1, y1] = viewport.convertToViewportPoint(x, y);
-    const [x2, y2] = viewport.convertToViewportPoint(x + w, y + h);
-    const left = Math.min(x1, x2);
-    const top = Math.min(y1, y2);
-    boxes.push({
-      text,
-      x: left / viewport.width,
-      y: top / viewport.height,
-      w: Math.abs(x2 - x1) / viewport.width,
-      h: Math.abs(y2 - y1) / viewport.height,
-    });
-  }
-  return boxes;
-}
-
