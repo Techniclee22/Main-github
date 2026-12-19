@@ -10,7 +10,7 @@
     "start": "next start",
     "lint": "eslint .",
     "test:reader": "node --experimental-strip-types --test scripts/reader-columns.test.mjs scripts/reader-highlight.test.mjs",
-    "test:reader-ui": "node scripts/reader-ui.test.mjs",
+    "test:reader-ui": "node scripts/reader-ui.test.mjs && node scripts/reader-bugs.test.mjs",
     "check": "npm --prefix desktop run check",
     "desktop": "npm --prefix desktop start",
     "desktop:install": "npm --prefix desktop install",

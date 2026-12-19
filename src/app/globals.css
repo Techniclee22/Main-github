@@ -119,15 +119,19 @@ button, select, textarea { font: inherit; }
   background: var(--accent);
 }
 
-.rtm-pages { display: grid; gap: 22px; }
+.rtm-pages { display: grid; gap: 22px; width: 100%; max-width: 100%; }
 .rtm-sheet {
   position: relative;
+  width: 100%;
+  max-width: 100%;
   margin: 0;
+  overflow: hidden;
   background: var(--sheet);
   border: 1px solid var(--line);
   box-shadow: 0 10px 30px rgba(24, 23, 23, 0.06);
 }
-.rtm-canvas { display: block; width: 100%; height: auto; }
+.rtm-canvas, .rtm-canvas-placeholder { display: block; width: 100%; max-width: 100%; height: auto; }
+.rtm-canvas-placeholder { width: 100%; background: #fffdf8; }
 .rtm-overlay { position: absolute; inset: 0 0 28px 0; }
 .rtm-hit {
   position: absolute;

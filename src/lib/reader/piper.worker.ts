@@ -7,7 +7,7 @@ import * as ort from "onnxruntime-web/wasm";
 type PiperConfig = {
   audio: { sample_rate: number };
   espeak: { voice: string };
-  inference: { noise_scale: number; length_scale: number; noise_w: number };
+  inference: { noise_scale: number; length_scale?: number; noise_w: number };
   speaker_id_map: Record<string, number>;
 };
 
@@ -191,6 +191,7 @@ onmessage = (event: MessageEvent) => {
         const t0 = performance.now();
         const phonemeIds = await phonemize(msg.text || "", config.espeak.voice);
         const speed = msg.speed && msg.speed > 0 ? msg.speed : 1;
+        const baseLengthScale = config.inference.length_scale ?? 1;
         const feeds: Record<string, ort.Tensor> = {
           input: new ort.Tensor("int64", BigInt64Array.from(phonemeIds, (id) => BigInt(id)), [1, phonemeIds.length]),
           input_lengths: new ort.Tensor("int64", BigInt64Array.from([BigInt(phonemeIds.length)]), [1]),
@@ -198,11 +199,12 @@ onmessage = (event: MessageEvent) => {
             "float32",
             Float32Array.from([
               config.inference.noise_scale,
-              config.inference.length_scale / speed,
+              baseLengthScale / speed,
               config.inference.noise_w,
             ]),
           ),
         };
+        postMessage({ type: "synth-meta", id: msg.id, speed, lengthScale: baseLengthScale / speed, playbackRate: 1 });
         if (Object.keys(config.speaker_id_map || {}).length) {
           feeds.sid = new ort.Tensor("int64", BigInt64Array.from([BigInt(0)]), [1]);
         }

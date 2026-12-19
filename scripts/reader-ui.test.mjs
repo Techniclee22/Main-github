@@ -48,7 +48,7 @@ await page.locator("#rtm-file").setInputFiles(PDF.pathname);
 await page.waitForSelector("#rtm-pages canvas", { timeout: 30000 });
 await page.waitForFunction(() => {
   const canvas = document.querySelector("#rtm-pages canvas");
-  return !!canvas && canvas.width > 0;
+  return !!canvas && canvas.dataset.rendered === "1" && canvas.width > 0;
 }, null, { timeout: 20000 });
 const inkBefore = await canvasInk(page);
 assert.ok(inkBefore > 0, "PDF canvas should render");
@@ -85,8 +85,9 @@ const first = samples.find((sample) => sample.playback?.scheduled.some((chunk) =
 const sentence0 = first?.scheduled.find((chunk) => chunk.index === 0);
 const sentence1 = first?.scheduled.find((chunk) => chunk.index === 1);
 assert.ok(sentence0 && sentence1, "both sentences should be scheduled");
-assert.ok(Math.abs(sentence0.end - sentence0.start - sentence0.duration / 0.9) < 0.05);
-assert.equal(first.playbackRate, 0.9);
+assert.ok(Math.abs(sentence0.end - sentence0.start - sentence0.duration) < 0.05);
+assert.equal(first.playbackRate, 1);
+assert.equal(await page.evaluate(() => window.__rtmState?.().synthSpeed), 0.9);
 
 for (const sample of samples) {
   const now = sample.playback.currentTime;
@@ -105,7 +106,8 @@ assert.equal(await page.locator("#rtm-pages canvas").count(), 1);
 assert.ok((await canvasInk(page)) > 0, "PDF stayed visible after speed change during playback");
 assert.equal(await page.evaluate(() => window.__rtmState?.().chunks.length ?? 0), chunksBefore);
 assert.notEqual(await page.evaluate(() => window.__rtmState?.().status), "idle");
-assert.equal(await page.evaluate(() => window.__rtmPlayback?.().playbackRate), 1.5);
+assert.equal(await page.evaluate(() => window.__rtmPlayback?.().playbackRate), 1);
+await page.waitForFunction(() => window.__rtmState?.().synthSpeed === 1.5, null, { timeout: 30000 });
 
 assert.deepEqual(errors, []);
 await browser.close();

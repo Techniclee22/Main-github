@@ -49,3 +49,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 .tmp-columns.mjs
+.tmp-boxes.mjs
+scripts/fixtures/multi-page-columns.pdf

@@ -14,7 +14,15 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const tmp = join(root, ".tmp-columns.mjs");
 writeFileSync(tmp, compiled);
-const { layoutPage } = await import(tmp);
+const { layoutPage, orderPageLines } = await import(tmp);
+const boxesSource = readFileSync(join(root, "src/lib/reader/boxes.ts"), "utf8");
+const boxesCompiled = ts.transpileModule(boxesSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const boxesTmp = join(root, ".tmp-boxes.mjs");
+writeFileSync(boxesTmp, boxesCompiled);
+const { mergeLineBoxes } = await import(boxesTmp);
+const { writeMultiPagePdf } = await import("./fixtures/write-multipage-pdf.mjs");
 
 function item(str, x, y, width = 80) {
   return { str, transform: [1, 0, 0, 1, x, y], width, height: 12 };
@@ -57,6 +65,41 @@ test("real two-column PDF fixture extracts column 1 before column 2", async () =
   assert.ok(leftA >= 0 && leftB > leftA, text);
   assert.ok(rightA > leftB, `expected left column before right column, got:\n${text}`);
   assert.ok(rightB > rightA, text);
+});
+
+test("banner, footer, and two columns stay in reading order on every page", async () => {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const fixture = join(root, "scripts/fixtures/multi-page-columns.pdf");
+  writeMultiPagePdf(fixture);
+  const data = new Uint8Array(readFileSync(fixture));
+  const doc = await pdfjs.getDocument({ data, disableWorker: true }).promise;
+  assert.equal(doc.numPages, 5);
+  for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
+    const page = await doc.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: 1 });
+    const content = await page.getTextContent();
+    const items = content.items.filter((entry) => typeof entry.str === "string");
+    const text = layoutPage(items, viewport.width, viewport.height);
+    const leftLast = text.indexOf(`Page ${pageNumber} left column third sentence.`);
+    const rightFirst = text.indexOf(`Page ${pageNumber} right column first sentence.`);
+    assert.ok(leftLast >= 0 && rightFirst > leftLast, `page ${pageNumber} crossed the gutter:\n${text}`);
+    const lines = orderPageLines(items, viewport.width, viewport.height);
+    for (const line of lines) {
+      const columns = new Set(line.items.map((item) => (item.x < 300 ? "left" : "right")));
+      if (!line.fullWidth) assert.equal(columns.size, 1, `merged across gutter: ${line.text}`);
+    }
+  }
+});
+
+test("highlight boxes merge into full-line rects covering every word", () => {
+  const merged = mergeLineBoxes([
+    { text: "Left", x: 0.1, y: 0.2, w: 0.08, h: 0.02 },
+    { text: "column", x: 0.19, y: 0.2, w: 0.1, h: 0.02 },
+    { text: "sentence.", x: 0.3, y: 0.201, w: 0.12, h: 0.02 },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.ok(merged[0].w > 0.3);
+  assert.match(merged[0].text, /Left column sentence/);
 });
 
 function writeTwoColumnPdf(path) {

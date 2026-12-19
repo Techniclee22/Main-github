@@ -70,9 +70,11 @@ onmessage = (ev: MessageEvent) => {
       try {
         await load();
         const t0 = performance.now();
+        const speed = msg.speed && msg.speed > 0 ? msg.speed : 1;
+        postMessage({ type: "synth-meta", id: msg.id, speed, playbackRate: 1 });
         const audio = await tts!.generate(msg.text || "", {
           voice: (msg.voice || "bm_george") as never,
-          speed: msg.speed ?? 1,
+          speed,
         });
         const samples = audio.audio as Float32Array;
         const copy = new Float32Array(samples.length);

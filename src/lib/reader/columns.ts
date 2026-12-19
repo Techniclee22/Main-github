@@ -1,5 +1,6 @@
-// Column-aware PDF reading order. Full-width headers and footers stay in place;
-// body text is read one column top-to-bottom before the next column.
+// Column-aware PDF reading order. Full-width banners and running headers or
+// footers stay in vertical order. Body text is read one column top-to-bottom
+// before the next column.
 
 export type LayoutItem = {
   str: string;
@@ -9,74 +10,66 @@ export type LayoutItem = {
   hasEOL?: boolean;
 };
 
-type Placed = {
+export type PlacedItem = {
   str: string;
   x: number;
   y: number;
   w: number;
   h: number;
+  index: number;
 };
 
-type Line = {
+export type PageLine = {
   y: number;
   x: number;
   end: number;
   text: string;
   fullWidth: boolean;
   column: number;
+  items: PlacedItem[];
 };
 
-export function layoutPage(items: LayoutItem[], pageWidth = 612): string {
-  const placed = placeItems(items);
-  if (!placed.length) return "";
-  return joinLines(orderLines(placed, pageWidth));
+const FULL_WIDTH = 0.58;
+const GUTTER_MIN = 12;
+
+export function layoutPage(items: LayoutItem[], pageWidth = 612, pageHeight = 792): string {
+  const lines = orderPageLines(items, pageWidth, pageHeight);
+  if (!lines.length) return "";
+  return joinLines(lines);
 }
 
-export function readingOrderIndexes(items: LayoutItem[], pageWidth = 612): number[] {
-  const placed = items.map((item, index) => ({ ...placeItem(item), index }));
-  const columns = detectColumns(placed, pageWidth);
-  return [...placed]
-    .sort((a, b) => {
-      const colA = columnIndex(a, columns, pageWidth);
-      const colB = columnIndex(b, columns, pageWidth);
-      const fullA = isBanner(a, pageWidth, columns);
-      const fullB = isBanner(b, pageWidth, columns);
-      if (fullA !== fullB) return fullA ? -1 : 1;
-      if (!fullA && colA !== colB) return colA - colB;
-      if (Math.abs(a.y - b.y) > Math.max(a.h, b.h) * 0.5) return b.y - a.y;
-      return a.x - b.x;
-    })
-    .map((item) => item.index);
+export function readingOrderIndexes(items: LayoutItem[], pageWidth = 612, pageHeight = 792): number[] {
+  return orderPageItems(items, pageWidth, pageHeight).map((item) => item.index);
 }
 
-function placeItem(item: LayoutItem): Placed {
-  return {
-    str: item.str,
-    x: item.transform[4],
-    y: item.transform[5],
-    w: Math.abs(item.width) || 8,
-    h: Math.abs(item.height) || 10,
-  };
+export function orderPageItems(items: LayoutItem[], pageWidth = 612, pageHeight = 792): PlacedItem[] {
+  return orderPageLines(items, pageWidth, pageHeight).flatMap((line) => line.items);
 }
 
-function placeItems(items: LayoutItem[]): Placed[] {
-  return items.filter((item) => item.str.trim() || item.hasEOL).map(placeItem);
-}
+export function orderPageLines(items: LayoutItem[], pageWidth = 612, pageHeight = 792): PageLine[] {
+  const placed = items
+    .map((item, index) => ({ ...placeItem(item), index }))
+    .filter((item) => item.str.trim());
+  if (!placed.length) return [];
 
-function orderLines(items: Placed[], pageWidth: number): Line[] {
-  const columns = detectColumns(items, pageWidth);
-  const lines = groupLines(items, pageWidth, columns);
+  const furniture = placed.filter((item) => isFurniture(item, pageWidth, pageHeight));
+  const body = placed.filter((item) => !isFurniture(item, pageWidth, pageHeight));
+  const columns = detectColumns(body, pageWidth);
+  const lines = [
+    ...groupLines(furniture, -2),
+    ...groupLines(body, columns),
+  ];
+
+  const banners = lines.filter((line) => line.fullWidth).sort((a, b) => b.y - a.y || a.x - b.x);
+  const bodyLines = lines.filter((line) => !line.fullWidth);
   if (columns.length < 2) {
     return [...lines].sort((a, b) => b.y - a.y || a.x - b.x);
   }
 
-  const banners = lines.filter((line) => line.fullWidth).sort((a, b) => b.y - a.y);
-  const body = lines.filter((line) => !line.fullWidth);
-  const ordered: Line[] = [];
+  const ordered: PageLine[] = [];
   let cursor = Infinity;
-
   const flushBand = (top: number, bottom: number) => {
-    const band = body.filter((line) => line.y < top - 1 && line.y > bottom + 1);
+    const band = bodyLines.filter((line) => line.y < top - 1 && line.y > bottom + 1);
     for (let index = 0; index < columns.length; index += 1) {
       ordered.push(...band.filter((line) => line.column === index).sort((a, b) => b.y - a.y || a.x - b.x));
     }
@@ -92,13 +85,94 @@ function orderLines(items: Placed[], pageWidth: number): Line[] {
   return ordered;
 }
 
-function groupLines(items: Placed[], pageWidth: number, columns: { start: number; end: number }[]): Line[] {
-  const lines: { y: number; column: number; parts: Placed[] }[] = [];
+function placeItem(item: LayoutItem): Omit<PlacedItem, "index"> {
+  return {
+    str: item.str,
+    x: item.transform[4],
+    y: item.transform[5],
+    w: Math.abs(item.width) || 8,
+    h: Math.abs(item.height) || 10,
+  };
+}
+
+function isFurniture(item: PlacedItem, pageWidth: number, pageHeight: number) {
+  if (item.w >= pageWidth * FULL_WIDTH) return true;
+  const topBand = item.y >= pageHeight - 56;
+  const bottomBand = item.y <= 48;
+  if (!topBand && !bottomBand) return false;
+  const center = item.x + item.w / 2;
+  const centered = Math.abs(center - pageWidth / 2) < pageWidth * 0.22;
+  return centered || item.w >= pageWidth * 0.28;
+}
+
+function detectColumns(items: PlacedItem[], pageWidth: number): { start: number; end: number }[] {
+  if (items.length < 4) return [];
+  const width = Math.max(1, Math.ceil(pageWidth));
+  const covered = new Array<number>(width + 1).fill(0);
   for (const item of items) {
-    if (!item.str.trim()) continue;
-    const column = isBanner(item, pageWidth, columns) ? -2 : columnIndex(item, columns, pageWidth);
+    const start = Math.max(0, Math.floor(item.x));
+    const end = Math.min(width, Math.ceil(item.x + item.w));
+    for (let x = start; x < end; x += 1) covered[x] += 1;
+  }
+
+  const gutters: { start: number; end: number }[] = [];
+  let runStart = -1;
+  for (let x = 0; x <= width; x += 1) {
+    const empty = x < width && covered[x] === 0;
+    if (empty && runStart < 0) runStart = x;
+    if ((!empty || x === width) && runStart >= 0) {
+      const runEnd = empty ? x : x;
+      if (runEnd - runStart >= GUTTER_MIN) {
+        const left = items.some((item) => item.x + item.w <= runStart + 1);
+        const right = items.some((item) => item.x >= runEnd - 1);
+        const leftCount = items.filter((item) => item.x + item.w / 2 < runStart).length;
+        const rightCount = items.filter((item) => item.x + item.w / 2 > runEnd).length;
+        if (left && right && leftCount >= 2 && rightCount >= 2) gutters.push({ start: runStart, end: runEnd });
+      }
+      runStart = -1;
+    }
+  }
+  if (!gutters.length) return [];
+
+  const bounds = [0, ...gutters.flatMap((gutter) => [gutter.start, gutter.end]), pageWidth];
+  const columns: { start: number; end: number }[] = [];
+  for (let i = 0; i < bounds.length - 1; i += 2) {
+    const start = bounds[i];
+    const end = bounds[i + 1];
+    const members = items.filter((item) => {
+      const mid = item.x + item.w / 2;
+      return mid >= start && mid <= end;
+    });
+    if (members.length < 2) continue;
+    columns.push({
+      start: Math.min(...members.map((item) => item.x)),
+      end: Math.max(...members.map((item) => item.x + item.w)),
+    });
+  }
+  return columns.length >= 2 ? columns.sort((a, b) => a.start - b.start) : [];
+}
+
+function columnFor(item: PlacedItem, columns: { start: number; end: number }[]) {
+  if (!columns.length) return 0;
+  const mid = item.x + item.w / 2;
+  let best = 0;
+  let bestDist = Infinity;
+  columns.forEach((column, index) => {
+    const dist = mid < column.start ? column.start - mid : mid > column.end ? mid - column.end : 0;
+    if (dist < bestDist) {
+      best = index;
+      bestDist = dist;
+    }
+  });
+  return best;
+}
+
+function groupLines(items: PlacedItem[], columns: { start: number; end: number }[] | -2): PageLine[] {
+  const lines: { y: number; column: number; parts: PlacedItem[] }[] = [];
+  for (const item of items) {
+    const column = columns === -2 ? -2 : columnFor(item, columns);
     let line = lines.find(
-      (candidate) => candidate.column === column && Math.abs(candidate.y - item.y) < item.h * 0.55,
+      (candidate) => candidate.column === column && Math.abs(candidate.y - item.y) < Math.max(item.h, 8) * 0.55,
     );
     if (!line) {
       line = { y: item.y, column, parts: [] };
@@ -122,72 +196,14 @@ function groupLines(items: Placed[], pageWidth: number, columns: { start: number
       x,
       end,
       text: text.replace(/\s+/g, " ").trim(),
-      fullWidth: line.column === -2 || end - x > pageWidth * 0.62,
+      fullWidth: line.column === -2,
       column: line.column,
+      items: line.parts,
     };
   }).filter((line) => line.text);
 }
 
-function detectColumns(
-  items: Placed[],
-  pageWidth: number,
-): { start: number; end: number }[] {
-  const narrow = items.filter((item) => item.w < pageWidth * 0.55 && item.str.trim());
-  if (narrow.length < 4) return [];
-  const starts = narrow.map((item) => item.x).sort((a, b) => a - b);
-  const clusters: number[][] = [];
-  for (const start of starts) {
-    const last = clusters[clusters.length - 1];
-    if (!last || start - last[last.length - 1] > 36) clusters.push([start]);
-    else last.push(start);
-  }
-  const columns = clusters
-    .filter((cluster) => cluster.length >= 2)
-    .map((cluster) => {
-      const start = Math.min(...cluster);
-      // Only items that actually start in this column. A centered banner in the
-      // gutter must not stretch the left column across the right column.
-      const members = narrow.filter((item) => Math.abs(item.x - start) <= 28);
-      const end = Math.max(...members.map((item) => item.x + item.w), start + 40);
-      return { start, end };
-    })
-    .sort((a, b) => a.start - b.start);
-
-  return columns.length >= 2 ? columns : [];
-}
-
-function isBanner(
-  item: { x: number; w: number },
-  pageWidth: number,
-  columns: { start: number; end: number }[],
-) {
-  if (item.w > pageWidth * 0.62) return true;
-  if (columns.length < 2) return false;
-  const center = item.x + item.w / 2;
-  const nearPageCenter = Math.abs(center - pageWidth / 2) < pageWidth * 0.12;
-  const inColumn = columns.some((column) => Math.abs(item.x - column.start) <= 28);
-  return nearPageCenter && !inColumn;
-}
-
-function columnIndex(
-  item: { x: number; w: number },
-  columns: { start: number; end: number }[],
-  pageWidth: number,
-) {
-  if (!columns.length || item.w > pageWidth * 0.62) return -1;
-  let best = 0;
-  let bestDist = Infinity;
-  columns.forEach((column, index) => {
-    const dist = item.x < column.start ? column.start - item.x : item.x > column.end ? item.x - column.end : 0;
-    if (dist < bestDist) {
-      best = index;
-      bestDist = dist;
-    }
-  });
-  return best;
-}
-
-function joinLines(lines: Line[]): string {
+function joinLines(lines: PageLine[]): string {
   const gaps: number[] = [];
   for (let i = 1; i < lines.length; i += 1) {
     if (lines[i].column === lines[i - 1].column) gaps.push(Math.abs(lines[i - 1].y - lines[i].y));

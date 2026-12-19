@@ -40,7 +40,8 @@ export async function openPdf(
   data: ArrayBuffer,
   onProgress?: (progress: PdfProgress) => void,
 ): Promise<OpenedPdf> {
-  const pdfjs = await import("pdfjs-dist");
+  installPdfPolyfills();
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
   const doc = await pdfjs.getDocument({ data: new Uint8Array(data) }).promise;
   const pages: PdfPageModel[] = [];
@@ -51,10 +52,10 @@ export async function openPdf(
     const viewport = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
     const items = (content.items as Item[]).filter((it) => typeof it.str === "string");
-    const order = readingOrderIndexes(items, viewport.width);
+    const order = readingOrderIndexes(items, viewport.width, viewport.height);
     const orderedItems = order.map((index) => items[index]);
     const boxes = textItemBoxes(orderedItems, viewport);
-    const pageText = layoutPage(items, viewport.width);
+    const pageText = layoutPage(items, viewport.width, viewport.height);
     pages.push({
       pageNumber: p,
       width: viewport.width,
@@ -130,7 +131,8 @@ export async function renderPdfPage(
 ) {
   const base = page.getViewport({ scale: 1 });
   const scale = cssWidth / base.width;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const mobile = window.innerWidth < 800;
+  const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2);
   const viewport = page.getViewport({ scale: scale * dpr });
   canvas.width = Math.max(1, Math.floor(viewport.width));
   canvas.height = Math.max(1, Math.floor(viewport.height));
@@ -176,6 +178,20 @@ function orderOcrBoxes(boxes: PageBox[]) {
   });
 }
 
+function installPdfPolyfills() {
+  const mapProto = Map.prototype as Map<unknown, unknown> & {
+    getOrInsertComputed?: (key: unknown, callback: (key: unknown) => unknown) => unknown;
+  };
+  if (typeof mapProto.getOrInsertComputed !== "function") {
+    mapProto.getOrInsertComputed = function (key, callback) {
+      if (this.has(key)) return this.get(key);
+      const value = callback(key);
+      this.set(key, value);
+      return value;
+    };
+  }
+}
+
 function usableCharCount(text: string) {
   return (text.match(/[\p{L}\p{N}]/gu) || []).length;
 }
@@ -195,7 +211,11 @@ async function renderPage(page: PDFPageProxy, scale: number) {
 
 function textItemBoxes(
   items: Item[],
-  viewport: { width: number; height: number; convertToViewportPoint: (x: number, y: number) => number[] },
+  viewport: {
+    width: number;
+    height: number;
+    convertToViewportPoint: (x: number, y: number) => number[];
+  },
 ): PageBox[] {
   const boxes: PageBox[] = [];
   for (const item of items) {
@@ -203,15 +223,19 @@ function textItemBoxes(
     if (!text) continue;
     const x = item.transform[4];
     const y = item.transform[5];
-    const [vx, vy] = viewport.convertToViewportPoint(x, y);
     const w = Math.abs(item.width) || 8;
     const h = Math.abs(item.height) || 10;
+    // PDF user space is bottom-left. Convert both corners so the box matches the canvas.
+    const [x1, y1] = viewport.convertToViewportPoint(x, y);
+    const [x2, y2] = viewport.convertToViewportPoint(x + w, y + h);
+    const left = Math.min(x1, x2);
+    const top = Math.min(y1, y2);
     boxes.push({
       text,
-      x: vx / viewport.width,
-      y: (vy - h) / viewport.height,
-      w: w / viewport.width,
-      h: h / viewport.height,
+      x: left / viewport.width,
+      y: top / viewport.height,
+      w: Math.abs(x2 - x1) / viewport.width,
+      h: Math.abs(y2 - y1) / viewport.height,
     });
   }
   return boxes;

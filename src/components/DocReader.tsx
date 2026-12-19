@@ -53,6 +53,9 @@ declare global {
       pcmRms: number;
       current: number;
       speed: number;
+      synthSpeed: number;
+      lengthScale: number;
+      lastSynthText: string;
       pageCount: number;
       highlightCount: number;
     };
@@ -98,6 +101,9 @@ export function DocReader() {
   const [kokoroStarted, setKokoroStarted] = useState(false);
   const [appleMobile, setAppleMobile] = useState(false);
   const [pcmRms, setPcmRms] = useState(0);
+  const [synthSpeed, setSynthSpeed] = useState(1);
+  const [lengthScale, setLengthScale] = useState(1);
+  const [lastSynthText, setLastSynthText] = useState("");
 
   const workerRef = useRef<Worker | null>(null);
   const workerKind = useRef<"kokoro" | "piper" | null>(null);
@@ -201,6 +207,9 @@ export function DocReader() {
       } else if (m.type === "error") {
         window.clearTimeout(timer);
         failNatural(`Natural voice could not load on this device. ${m.error}`);
+      } else if (m.type === "synth-meta") {
+        if (typeof m.speed === "number") setSynthSpeed(m.speed);
+        if (typeof m.lengthScale === "number") setLengthScale(m.lengthScale);
       } else if (m.type === "audio") {
         const samples = m.samples as Float32Array;
         let sum = 0;
@@ -235,6 +244,9 @@ export function DocReader() {
       pcmRms,
       current,
       speed,
+      synthSpeed,
+      lengthScale,
+      lastSynthText,
       pageCount: pages.length,
       highlightCount: document.querySelectorAll(".rtm-hit.is-active, .rtm-chunk.is-active").length,
     });
@@ -253,7 +265,7 @@ export function DocReader() {
         })),
       };
     };
-  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, pcmRms, current, pages.length, speed]);
+  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, pcmRms, current, pages.length, speed, synthSpeed, lengthScale, lastSynthText]);
 
   useEffect(() => {
     const mobile = isAppleMobile();
@@ -299,9 +311,8 @@ export function DocReader() {
           window.clearTimeout(timer);
           resolve(result);
         });
-        // Synthesize at 1x. Playback speed is applied with AudioBufferSource playbackRate
-        // so the highlight clock can use duration / playbackRate.
-        w.postMessage({ type: "synth", id, text: chunk.text, voice: voiceRef.current, speed: 1 });
+        // Native engine speed preserves pitch. AudioBufferSource playbackRate stays 1.
+        w.postMessage({ type: "synth", id, text: chunk.text, voice: voiceRef.current, speed: speedRef.current });
       });
       synthCache.current.set(index, p);
       return p;
@@ -312,7 +323,7 @@ export function DocReader() {
   const haltPlayback = useCallback(() => {
     session.current += 1;
     playerRef.current?.reset();
-    if (playerRef.current?.paused) void playerRef.current.resume();
+    if (playerRef.current?.paused) void playerRef.current.resume().catch(() => {});
     cancelDeviceSpeech();
     synthCache.current.clear();
   }, []);
@@ -332,6 +343,7 @@ export function DocReader() {
     for (let i = from; i < list.length; i += 1) {
       if (session.current !== my) return;
       setCurrent(i);
+      setSynthSpeed(speedRef.current);
       try {
         await speakDeviceChunk(
           list[i].text,
@@ -370,7 +382,7 @@ export function DocReader() {
       if (!playerRef.current) playerRef.current = new GaplessPlayer(ctx);
       const player = playerRef.current;
       player.reset();
-      player.setPlaybackRate(speedRef.current);
+      player.setPlaybackRate(1);
       synthCache.current.clear();
       setStatus(modelReady.current ? "speaking" : "loading-voice");
 
@@ -437,8 +449,10 @@ export function DocReader() {
     (from = 0) => {
       unlockAudioFromGesture();
       haltPlayback();
+      if (playerRef.current?.paused) void playerRef.current.resume().catch(() => {});
       const my = session.current;
       setCurrent(from);
+      setLastSynthText(chunksRef.current[from]?.text || "");
       setStatus("speaking");
       if (engineRef.current === "device" || kokoroFailedRef.current) {
         void playDevice(from, my);
@@ -697,7 +711,7 @@ export function DocReader() {
                 onClick={() => {
                   unlockAudioFromGesture();
                   if (usingDevice) resumeDeviceSpeech();
-                  else void playerRef.current?.resume();
+                  else void playerRef.current?.resume().catch(() => {});
                   setStatus("speaking");
                 }}
               >
@@ -775,9 +789,9 @@ export function DocReader() {
                   speedRef.current = next;
                   setSpeed(next);
                   synthCache.current.clear();
-                  playerRef.current?.setPlaybackRate(next);
+                  playerRef.current?.setPlaybackRate(1);
                   setRedrawToken((token) => token + 1);
-                  if (engineRef.current === "device" && (status === "speaking" || status === "paused")) {
+                  if (status === "speaking" || status === "paused") {
                     const from = Math.max(0, current);
                     playFromGesture(from);
                   }

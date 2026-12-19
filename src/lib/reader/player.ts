@@ -1,13 +1,13 @@
 // Gapless scheduler: trim edge silence from each chunk, then place it on the
 // AudioContext timeline right after the previous chunk plus a small fixed pause.
-// Speed is applied with playbackRate so highlight windows stay locked to what
-// is actually audible: end = start + buffer.duration / playbackRate.
+// Speed is applied by each voice engine, not by AudioBufferSource playbackRate.
+// playbackRate stays 1 so pitch is unchanged. Highlight windows use buffer.duration.
 
 export type ScheduledChunk = {
   index: number;
   start: number; // AudioContext time
   end: number;
-  duration: number; // buffer duration in seconds, before playbackRate
+  duration: number; // audible buffer duration in seconds at playbackRate 1
   leadTrim: number;
   trailTrim: number;
 };
@@ -31,10 +31,10 @@ export function trimSilence(samples: Float32Array, sampleRate: number, keepLead 
   return { samples: samples.subarray(start, end), leadTrim: start / sampleRate, trailTrim: (samples.length - end) / sampleRate };
 }
 
-/** Audible length of a buffer at the given playback rate. */
-export function audibleDuration(bufferDuration: number, playbackRate: number) {
-  const rate = playbackRate > 0 ? playbackRate : 1;
-  return bufferDuration / rate;
+/** Audible length of a scheduled buffer. Playback rate stays 1. */
+export function audibleDuration(bufferDuration: number, playbackRate = 1) {
+  void playbackRate;
+  return bufferDuration;
 }
 
 /**
@@ -55,7 +55,7 @@ export function activeChunkIndex(scheduled: ScheduledChunk[], now: number, fallb
 
 export class GaplessPlayer {
   ctx: AudioContext;
-  playbackRate = 1;
+  readonly playbackRate = 1;
   private nextTime = 0;
   private live: LiveChunk[] = [];
   scheduled: ScheduledChunk[] = [];
@@ -103,11 +103,11 @@ export class GaplessPlayer {
     buffer.copyToChannel(new Float32Array(trimmed.samples), 0);
     const earliest = this.ctx.currentTime + 0.05;
     const start = this.nextTime === 0 ? earliest : Math.max(this.nextTime + gapBefore, this.ctx.currentTime);
-    const source = this.startSource(buffer, start, this.playbackRate);
+    const source = this.startSource(buffer, start, 1);
     const entry: LiveChunk = {
       index,
       start,
-      end: start + audibleDuration(buffer.duration, this.playbackRate),
+      end: start + buffer.duration,
       duration: buffer.duration,
       leadTrim: trimmed.leadTrim,
       trailTrim: trimmed.trailTrim,
@@ -121,36 +121,10 @@ export class GaplessPlayer {
     return entry;
   }
 
-  /** Change speed for the chunk that is playing and every chunk already queued. */
+  /** Pitch-preserving speed changes re-synthesize speech. Playback rate stays 1. */
   setPlaybackRate(rate: number) {
-    const next = rate > 0 ? rate : 1;
-    const previous = this.playbackRate > 0 ? this.playbackRate : 1;
-    if (next === previous) return;
-    const now = this.ctx.currentTime;
-    this.playbackRate = next;
-    let cursor = 0;
-    for (const item of this.live) {
-      if (item.end <= now) {
-        cursor = Math.max(cursor, item.end);
-        continue;
-      }
-      if (item.start <= now) {
-        const played = Math.max(0, (now - item.start) * previous);
-        const remain = Math.max(0, item.duration - played);
-        item.source.playbackRate.value = next;
-        item.end = now + audibleDuration(remain, next);
-        cursor = item.end;
-        continue;
-      }
-      try { item.source.stop(); } catch {}
-      const start = Math.max(cursor + item.gapBefore, now);
-      item.source = this.startSource(item.buffer, start, next);
-      item.start = start;
-      item.end = start + audibleDuration(item.duration, next);
-      cursor = item.end;
-    }
-    this.nextTime = cursor;
-    this.publish();
+    void rate;
+    for (const item of this.live) item.source.playbackRate.value = 1;
   }
 
   get endTime() {
