@@ -6,7 +6,8 @@ import { PdfPages } from "@/components/PdfPages";
 import { chunksFromPlainText } from "@/lib/reader/text";
 import type { ReaderChunk } from "@/lib/reader/boxes";
 import type { PdfPageModel } from "@/lib/reader/pdf";
-import { GaplessPlayer } from "@/lib/reader/player";
+import { activeChunkIndex, GaplessPlayer } from "@/lib/reader/player";
+import { DEFAULT_SPEED, SPEED_OPTIONS } from "@/lib/reader/speed";
 import {
   audioUnlockState,
   getAudioContext,
@@ -51,8 +52,15 @@ declare global {
       naturalReady: boolean;
       pcmRms: number;
       current: number;
+      speed: number;
       pageCount: number;
       highlightCount: number;
+    };
+    __rtmPlayback?: () => {
+      currentTime: number;
+      playbackRate: number;
+      current: number;
+      scheduled: { index: number; start: number; end: number; duration: number }[];
     };
     __rtmAudio?: () => ReturnType<typeof audioUnlockState> & { status: Status; engine: VoiceEngine };
     __rtmPcmRms?: number;
@@ -80,7 +88,8 @@ export function DocReader() {
   const [voice, setVoice] = useState(DEFAULT_KOKORO_VOICE);
   const [deviceVoices, setDeviceVoices] = useState<DeviceVoice[]>([]);
   const [deviceVoice, setDeviceVoice] = useState("");
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(DEFAULT_SPEED);
+  const [redrawToken, setRedrawToken] = useState(0);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -105,7 +114,7 @@ export function DocReader() {
   const engineRef = useRef<VoiceEngine>("kokoro");
   const voiceRef = useRef(DEFAULT_KOKORO_VOICE);
   const deviceVoiceRef = useRef("");
-  const speedRef = useRef(1);
+  const speedRef = useRef(DEFAULT_SPEED);
   const kokoroFailedRef = useRef(false);
   const kokoroStartedRef = useRef(false);
 
@@ -225,11 +234,26 @@ export function DocReader() {
       naturalReady: kokoroReady,
       pcmRms,
       current,
+      speed,
       pageCount: pages.length,
       highlightCount: document.querySelectorAll(".rtm-hit.is-active, .rtm-chunk.is-active").length,
     });
     window.__rtmAudio = () => ({ ...audioUnlockState(), status, engine });
-  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, pcmRms, current, pages.length]);
+    window.__rtmPlayback = () => {
+      const ctx = playerRef.current?.ctx;
+      return {
+        currentTime: ctx?.currentTime ?? 0,
+        playbackRate: playerRef.current?.playbackRate ?? speedRef.current,
+        current,
+        scheduled: (playerRef.current?.scheduled ?? []).map((chunk) => ({
+          index: chunk.index,
+          start: chunk.start,
+          end: chunk.end,
+          duration: chunk.duration,
+        })),
+      };
+    };
+  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, pcmRms, current, pages.length, speed]);
 
   useEffect(() => {
     const mobile = isAppleMobile();
@@ -275,7 +299,9 @@ export function DocReader() {
           window.clearTimeout(timer);
           resolve(result);
         });
-        w.postMessage({ type: "synth", id, text: chunk.text, voice: voiceRef.current, speed: speedRef.current });
+        // Synthesize at 1x. Playback speed is applied with AudioBufferSource playbackRate
+        // so the highlight clock can use duration / playbackRate.
+        w.postMessage({ type: "synth", id, text: chunk.text, voice: voiceRef.current, speed: 1 });
       });
       synthCache.current.set(index, p);
       return p;
@@ -344,20 +370,22 @@ export function DocReader() {
       if (!playerRef.current) playerRef.current = new GaplessPlayer(ctx);
       const player = playerRef.current;
       player.reset();
+      player.setPlaybackRate(speedRef.current);
       synthCache.current.clear();
       setStatus(modelReady.current ? "speaking" : "loading-voice");
 
       const tick = () => {
         if (session.current !== my) return;
         const now = ctx.currentTime;
-        const active = player.scheduled.find((s) => now >= s.start && now < s.end) ||
-          [...player.scheduled].reverse().find((s) => now >= s.start);
-        if (active) setCurrent(active.index);
-        if (player.scheduled.length === list.length - from && now >= player.endTime) {
+        // Prefetch and schedule must not move the highlight. Only the audio clock does.
+        const active = activeChunkIndex(player.scheduled, now, from);
+        if (active >= 0) setCurrent(active);
+        const allScheduled = player.scheduled.length === list.length - from;
+        if (allScheduled && player.scheduled.length > 0 && now >= player.endTime) {
           setStatus("done");
           return;
         }
-        window.setTimeout(tick, 120);
+        window.requestAnimationFrame(tick);
       };
 
       try {
@@ -456,6 +484,18 @@ export function DocReader() {
   useEffect(() => {
     window.__rtmLoadText = loadText;
   }, [loadText]);
+
+  useEffect(() => {
+    const redraw = () => setRedrawToken((token) => token + 1);
+    window.addEventListener("resize", redraw);
+    window.visualViewport?.addEventListener("resize", redraw);
+    document.addEventListener("visibilitychange", redraw);
+    return () => {
+      window.removeEventListener("resize", redraw);
+      window.visualViewport?.removeEventListener("resize", redraw);
+      document.removeEventListener("visibilitychange", redraw);
+    };
+  }, []);
 
   const openFile = useCallback(
     async (file: File) => {
@@ -602,6 +642,7 @@ export function DocReader() {
           chunks={chunks}
           current={current}
           pageCount={pages.length}
+          redrawToken={redrawToken}
           onSelectChunk={(index) => playFromGesture(index)}
         />
       ) : hasDoc ? (
@@ -728,11 +769,21 @@ export function DocReader() {
                 id="rtm-speed"
                 value={speed}
                 onChange={(e) => {
-                  setSpeed(Number(e.target.value));
+                  const next = Number(e.target.value);
+                  if (!SPEED_OPTIONS.some((option) => option === next)) return;
+                  // Speed changes must not stop playback or unload the PDF.
+                  speedRef.current = next;
+                  setSpeed(next);
                   synthCache.current.clear();
+                  playerRef.current?.setPlaybackRate(next);
+                  setRedrawToken((token) => token + 1);
+                  if (engineRef.current === "device" && (status === "speaking" || status === "paused")) {
+                    const from = Math.max(0, current);
+                    playFromGesture(from);
+                  }
                 }}
               >
-                {[0.8, 0.9, 1, 1.1, 1.25, 1.5].map((s) => (
+                {SPEED_OPTIONS.map((s) => (
                   <option key={s} value={s}>
                     {s}x
                   </option>

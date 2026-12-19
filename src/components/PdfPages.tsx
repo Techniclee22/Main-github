@@ -12,10 +12,11 @@ type Props = {
   chunks: ReaderChunk[];
   current: number;
   pageCount: number;
+  redrawToken: number;
   onSelectChunk: (index: number) => void;
 };
 
-export function PdfPages({ doc, pages, chunks, current, pageCount, onSelectChunk }: Props) {
+export function PdfPages({ doc, pages, chunks, current, pageCount, redrawToken, onSelectChunk }: Props) {
   return (
     <div className="rtm-pages" id="rtm-pages">
       {pages.map((page) => (
@@ -26,6 +27,7 @@ export function PdfPages({ doc, pages, chunks, current, pageCount, onSelectChunk
           chunks={chunks}
           current={current}
           pageCount={pageCount}
+          redrawToken={redrawToken}
           onSelectChunk={onSelectChunk}
         />
       ))}
@@ -39,6 +41,7 @@ function PdfPage({
   chunks,
   current,
   pageCount,
+  redrawToken,
   onSelectChunk,
 }: {
   doc: PDFDocumentProxy;
@@ -46,6 +49,7 @@ function PdfPage({
   chunks: ReaderChunk[];
   current: number;
   pageCount: number;
+  redrawToken: number;
   onSelectChunk: (index: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -77,7 +81,7 @@ function PdfPage({
       cancelled = true;
       observer.disconnect();
     };
-  }, [doc, page.pageNumber]);
+  }, [doc, page.pageNumber, redrawToken]);
 
   const pageChunks = chunks
     .map((chunk, index) => ({ chunk, index }))

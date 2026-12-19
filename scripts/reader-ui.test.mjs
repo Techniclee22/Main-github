@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const BASE = process.env.RTM_BASE || "http://127.0.0.1:3000";
+const PDF = new URL("./fixtures/two-column.pdf", import.meta.url);
+
+async function launch() {
+  try {
+    return await chromium.launch({ headless: true, executablePath: "/usr/bin/google-chrome" });
+  } catch {
+    return await chromium.launch({ headless: true });
+  }
+}
+
+async function canvasInk(page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector("#rtm-pages canvas");
+    if (!canvas || !canvas.width) return 0;
+    const ctx = canvas.getContext("2d");
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let dark = 0;
+    for (let i = 0; i < data.length; i += 32) {
+      if (data[i] < 240 || data[i + 1] < 240 || data[i + 2] < 240) dark += 1;
+    }
+    return dark;
+  });
+}
+
+const browser = await launch();
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+const errors = [];
+page.on("pageerror", (error) => errors.push(String(error)));
+
+await page.goto(BASE, { waitUntil: "domcontentloaded" });
+await page.waitForFunction(() => window.__rtmState?.().naturalReady, null, { timeout: 180000 });
+
+await page.evaluate(() => {
+  window.__rtmLoadText?.(
+    "The harbour lights came on before the tide turned across the quiet water. A second sentence follows so the highlight has somewhere later to go.",
+    "speed-check",
+  );
+});
+await page.waitForSelector("#rtm-speed");
+assert.equal(await page.locator("#rtm-speed").inputValue(), "0.9");
+assert.equal(await page.evaluate(() => window.__rtmState?.().speed), 0.9);
+
+await page.locator("#rtm-file").setInputFiles(PDF.pathname);
+await page.waitForSelector("#rtm-pages canvas", { timeout: 30000 });
+await page.waitForFunction(() => {
+  const canvas = document.querySelector("#rtm-pages canvas");
+  return !!canvas && canvas.width > 0;
+}, null, { timeout: 20000 });
+const inkBefore = await canvasInk(page);
+assert.ok(inkBefore > 0, "PDF canvas should render");
+const chunksBefore = await page.evaluate(() => window.__rtmState?.().chunks.length ?? 0);
+assert.ok(chunksBefore > 1);
+
+await page.selectOption("#rtm-speed", "1.25");
+await page.waitForTimeout(500);
+assert.equal(await page.locator("h1").innerText(), "two-column.pdf");
+assert.equal(await page.locator("#rtm-pages canvas").count(), 1);
+assert.ok((await canvasInk(page)) > 0, "PDF stayed visible after speed change");
+assert.equal(await page.evaluate(() => window.__rtmState?.().chunks.length ?? 0), chunksBefore);
+assert.equal(await page.locator("#rtm-speed").inputValue(), "1.25");
+
+await page.selectOption("#rtm-speed", "0.9");
+await page.locator("#rtm-read").click();
+await page.waitForFunction(() => (window.__rtmPlayback?.().scheduled.length ?? 0) >= 2, null, { timeout: 60000 });
+
+const samples = [];
+const started = Date.now();
+while (Date.now() - started < 20000) {
+  const sample = await page.evaluate(() => ({
+    state: window.__rtmState?.(),
+    playback: window.__rtmPlayback?.(),
+    pages: document.querySelectorAll("#rtm-pages canvas").length,
+    title: document.querySelector("h1")?.textContent,
+  }));
+  samples.push(sample);
+  if (sample.state?.current === 1) break;
+  await page.waitForTimeout(40);
+}
+
+const first = samples.find((sample) => sample.playback?.scheduled.some((chunk) => chunk.index === 0))?.playback;
+const sentence0 = first?.scheduled.find((chunk) => chunk.index === 0);
+const sentence1 = first?.scheduled.find((chunk) => chunk.index === 1);
+assert.ok(sentence0 && sentence1, "both sentences should be scheduled");
+assert.ok(Math.abs(sentence0.end - sentence0.start - sentence0.duration / 0.9) < 0.05);
+assert.equal(first.playbackRate, 0.9);
+
+for (const sample of samples) {
+  const now = sample.playback.currentTime;
+  if (now < sentence1.start) {
+    assert.equal(sample.state.current, 0, `highlight jumped early at ${now}`);
+  }
+  assert.equal(sample.pages, 1);
+  assert.equal(sample.title, "two-column.pdf");
+}
+assert.equal(samples.at(-1).state.current, 1);
+assert.ok(samples.at(-1).playback.currentTime + 0.05 >= sentence1.start);
+
+await page.selectOption("#rtm-speed", "1.5");
+await page.waitForTimeout(400);
+assert.equal(await page.locator("#rtm-pages canvas").count(), 1);
+assert.ok((await canvasInk(page)) > 0, "PDF stayed visible after speed change during playback");
+assert.equal(await page.evaluate(() => window.__rtmState?.().chunks.length ?? 0), chunksBefore);
+assert.notEqual(await page.evaluate(() => window.__rtmState?.().status), "idle");
+assert.equal(await page.evaluate(() => window.__rtmPlayback?.().playbackRate), 1.5);
+
+assert.deepEqual(errors, []);
+await browser.close();
+console.log("reader ui checks passed");
