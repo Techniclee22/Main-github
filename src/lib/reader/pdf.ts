@@ -3,6 +3,7 @@
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { attachBoxes, type PageBox, type ReaderChunk } from "@/lib/reader/boxes";
 import { recognizePage, terminateOcrWorker } from "@/lib/reader/ocr";
+import { layoutPage, readingOrderIndexes } from "@/lib/reader/columns";
 import { prepareDocument } from "@/lib/reader/text";
 
 type Item = { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean };
@@ -50,8 +51,10 @@ export async function openPdf(
     const viewport = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
     const items = (content.items as Item[]).filter((it) => typeof it.str === "string");
-    const boxes = textItemBoxes(items, viewport);
-    const pageText = layoutPage(items);
+    const order = readingOrderIndexes(items, viewport.width);
+    const orderedItems = order.map((index) => items[index]);
+    const boxes = textItemBoxes(orderedItems, viewport);
+    const pageText = layoutPage(items, viewport.width);
     pages.push({
       pageNumber: p,
       width: viewport.width,
@@ -91,7 +94,7 @@ export async function openPdf(
         pages[pageNumber - 1] = {
           ...pages[pageNumber - 1],
           text: ocr.text,
-          boxes: ocr.boxes,
+          boxes: orderOcrBoxes(ocr.boxes),
           ocr: true,
         };
         ocrPages += 1;
@@ -142,6 +145,37 @@ export async function renderPdfPage(
   return task;
 }
 
+function orderOcrBoxes(boxes: PageBox[]) {
+  if (boxes.length < 4) return boxes;
+  const starts = boxes.map((box) => box.x).sort((a, b) => a - b);
+  const clusters: number[][] = [];
+  for (const start of starts) {
+    const last = clusters[clusters.length - 1];
+    if (!last || start - last[last.length - 1] > 0.08) clusters.push([start]);
+    else last.push(start);
+  }
+  const columns = clusters.filter((cluster) => cluster.length >= 2).map((cluster) => Math.min(...cluster));
+  if (columns.length < 2) return [...boxes].sort((a, b) => a.y - b.y || a.x - b.x);
+  return [...boxes].sort((a, b) => {
+    const col = (box: PageBox) => {
+      let best = 0;
+      let dist = Infinity;
+      columns.forEach((start, index) => {
+        const d = Math.abs(box.x - start);
+        if (d < dist) {
+          best = index;
+          dist = d;
+        }
+      });
+      return best;
+    };
+    const colA = col(a);
+    const colB = col(b);
+    if (colA !== colB) return colA - colB;
+    return a.y - b.y || a.x - b.x;
+  });
+}
+
 function usableCharCount(text: string) {
   return (text.match(/[\p{L}\p{N}]/gu) || []).length;
 }
@@ -183,43 +217,3 @@ function textItemBoxes(
   return boxes;
 }
 
-function layoutPage(items: Item[]): string {
-  type Line = { y: number; x: number; parts: { x: number; end: number; str: string }[] };
-  const lines: Line[] = [];
-  for (const it of items) {
-    if (!it.str.trim() && !it.hasEOL) continue;
-    const x = it.transform[4];
-    const y = it.transform[5];
-    const h = Math.abs(it.height) || 10;
-    let line = lines.find((l) => Math.abs(l.y - y) < h * 0.5);
-    if (!line) {
-      line = { y, x, parts: [] };
-      lines.push(line);
-    }
-    line.parts.push({ x, end: x + (it.width || 0), str: it.str });
-    line.x = Math.min(line.x, x);
-  }
-  lines.sort((a, b) => b.y - a.y);
-  const rendered = lines.map((l) => {
-    l.parts.sort((a, b) => a.x - b.x);
-    let s = "";
-    let prevEnd: number | null = null;
-    for (const part of l.parts) {
-      if (prevEnd !== null && part.x - prevEnd > 1.5 && !s.endsWith(" ") && !part.str.startsWith(" ")) s += " ";
-      s += part.str;
-      prevEnd = part.end;
-    }
-    return { y: l.y, x: l.x, text: s.replace(/\s+/g, " ").trim() };
-  }).filter((l) => l.text);
-
-  const gaps: number[] = [];
-  for (let i = 1; i < rendered.length; i += 1) gaps.push(rendered[i - 1].y - rendered[i].y);
-  const sorted = [...gaps].filter((g) => g > 0).sort((a, b) => a - b);
-  const pitch = sorted[Math.floor(sorted.length / 2)] || 12;
-  const out: string[] = [];
-  rendered.forEach((l, i) => {
-    if (i > 0 && rendered[i - 1].y - l.y > pitch * 1.6) out.push("");
-    out.push(l.text);
-  });
-  return out.join("\n");
-}

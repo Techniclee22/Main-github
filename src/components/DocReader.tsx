@@ -77,7 +77,7 @@ export function DocReader() {
   const [dragging, setDragging] = useState(false);
   const [kokoroReady, setKokoroReady] = useState(false);
   const [kokoroFailed, setKokoroFailed] = useState(false);
-  const [appleMobile, setAppleMobile] = useState(false);
+  const [kokoroStarted, setKokoroStarted] = useState(false);
 
   const workerRef = useRef<Worker | null>(null);
   const modelReady = useRef(false);
@@ -94,7 +94,7 @@ export function DocReader() {
   const deviceVoiceRef = useRef("");
   const speedRef = useRef(1);
   const kokoroFailedRef = useRef(false);
-  const appleRef = useRef(false);
+  const kokoroStartedRef = useRef(false);
 
   useEffect(() => { chunksRef.current = chunks; }, [chunks]);
   useEffect(() => { engineRef.current = engine; }, [engine]);
@@ -115,6 +115,8 @@ export function DocReader() {
 
   const ensureWorker = useCallback(() => {
     if (workerRef.current) return workerRef.current;
+    kokoroStartedRef.current = true;
+    setKokoroStarted(true);
     const w = new Worker(new URL("../lib/reader/kokoro.worker.ts", import.meta.url), { type: "module" });
     const timer = window.setTimeout(() => {
       if (!modelReady.current) failKokoro("Natural voice took too long to load. Playing with the device voice.");
@@ -167,12 +169,9 @@ export function DocReader() {
   }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, current, pages.length]);
 
   useEffect(() => {
-    const apple = isAppleMobile();
-    appleRef.current = apple;
-    queueMicrotask(() => setAppleMobile(apple));
-    if (apple) {
-      queueMicrotask(() => failKokoro("iPhone and iPad cannot reliably run the 305 MB natural voice. Using the device voice so Play always makes sound."));
-    } else {
+    // iPhone can still choose Kokoro. Do not start the 305 MB download until
+    // the user picks a natural voice or taps Download, so the page stays usable.
+    if (!isAppleMobile()) {
       try {
         ensureWorker();
       } catch (e) {
@@ -214,21 +213,26 @@ export function DocReader() {
     [ensureWorker],
   );
 
-  const stop = useCallback(() => {
+  const haltPlayback = useCallback(() => {
     session.current += 1;
     playerRef.current?.reset();
     if (playerRef.current?.paused) void playerRef.current.resume();
     cancelDeviceSpeech();
-    setCurrent(-1);
-    setStatus((s) => (s === "idle" ? s : "idle"));
+    synthCache.current.clear();
   }, []);
 
-  const playDevice = useCallback(async (from = 0) => {
+  const stop = useCallback(() => {
+    haltPlayback();
+    setCurrent(0);
+    setStatus("idle");
+  }, [haltPlayback]);
+
+  const playDevice = useCallback(async (from = 0, my = session.current) => {
     const list = chunksRef.current;
     if (!list.length) return;
-    const my = ++session.current;
     setError("");
     setStatus("speaking");
+    setCurrent(from);
     for (let i = from; i < list.length; i += 1) {
       if (session.current !== my) return;
       setCurrent(i);
@@ -251,13 +255,12 @@ export function DocReader() {
   }, []);
 
   const playKokoro = useCallback(
-    async (from = 0) => {
+    async (from = 0, my = session.current) => {
       const list = chunksRef.current;
       if (!list.length) return;
-      const my = ++session.current;
       const ctx = getAudioContext();
       if (!ctx) {
-        await playDevice(from);
+        await playDevice(from, my);
         return;
       }
       if (ctx.state === "suspended") {
@@ -265,7 +268,7 @@ export function DocReader() {
           await ctx.resume();
         } catch {
           failKokoro("This browser could not start Web Audio. Switching to the device voice.");
-          await playDevice(from);
+          await playDevice(from, my);
           return;
         }
       }
@@ -318,7 +321,7 @@ export function DocReader() {
       } catch (e) {
         if (session.current !== my) return;
         failKokoro(`Natural voice failed: ${(e as Error).message}. Switching to the device voice.`);
-        await playDevice(from);
+        await playDevice(from, my);
       }
     },
     [failKokoro, playDevice, synth],
@@ -327,23 +330,45 @@ export function DocReader() {
   const playFromGesture = useCallback(
     (from = 0) => {
       unlockAudioFromGesture();
-      const useDevice =
-        engineRef.current === "device" ||
-        kokoroFailedRef.current ||
-        appleRef.current ||
-        !modelReady.current;
-      if (useDevice) {
-        if (!modelReady.current && !appleRef.current && !kokoroFailedRef.current) {
-          setNotice("Natural voice is still loading. Playing with the device voice now.");
-          setEngine("device");
-          engineRef.current = "device";
-        }
-        void playDevice(from);
+      haltPlayback();
+      const my = session.current;
+      setCurrent(from);
+      setStatus("speaking");
+      if (engineRef.current === "device" || kokoroFailedRef.current) {
+        void playDevice(from, my);
         return;
       }
-      void playKokoro(from);
+      if (!modelReady.current) {
+        try {
+          ensureWorker();
+        } catch (e) {
+          failKokoro(`Natural voice could not start. ${(e as Error).message}`);
+          void playDevice(from, my);
+          return;
+        }
+        setStatus("loading-voice");
+        setNotice("Downloading natural voice. Play will start when it is ready.");
+        const started = Date.now();
+        const wait = () => {
+          if (session.current !== my) return;
+          if (modelReady.current) {
+            setNotice("");
+            void playKokoro(from, my);
+            return;
+          }
+          if (kokoroFailedRef.current || Date.now() - started > KOKORO_LOAD_MS) {
+            if (!kokoroFailedRef.current) failKokoro("Natural voice took too long to load.");
+            void playDevice(from, my);
+            return;
+          }
+          window.setTimeout(wait, 200);
+        };
+        wait();
+        return;
+      }
+      void playKokoro(from, my);
     },
-    [playDevice, playKokoro],
+    [ensureWorker, failKokoro, haltPlayback, playDevice, playKokoro],
   );
 
   const loadPrepared = useCallback(
@@ -356,7 +381,7 @@ export function DocReader() {
       setDocName(name);
       setError(nextChunks.length ? "" : "No readable text found.");
       setStatus("idle");
-      setCurrent(-1);
+      setCurrent(0);
     },
     [stop],
   );
@@ -431,7 +456,7 @@ export function DocReader() {
                 : "Playing"
               : hasDoc
                 ? "Tap a sentence to start, or press Play"
-                : "Open a PDF or paste text");
+                : "Choose a file or paste text");
 
   return (
     <main
@@ -451,7 +476,7 @@ export function DocReader() {
       <header className="rtm-head">
         <p className="rtm-kicker">Read to Me</p>
         <h1>{hasDoc ? docName : "Listen to a page"}</h1>
-        {!hasDoc && <p>Open a PDF or paste text. Tap any sentence to start reading there.</p>}
+        {!hasDoc && <p>Tap any sentence to start reading there.</p>}
       </header>
 
       {!hasDoc && (
@@ -545,8 +570,8 @@ export function DocReader() {
               Prev
             </button>
             {!speaking && status !== "paused" ? (
-              <button id="rtm-read" className="rtm-primary" onClick={() => playFromGesture(status === "done" ? 0 : Math.max(0, current))}>
-                {status === "done" ? "Play again" : "Play"}
+              <button id="rtm-read" className="rtm-primary" onClick={() => playFromGesture(0)}>
+                Play
               </button>
             ) : null}
             {speaking ? (
@@ -584,11 +609,9 @@ export function DocReader() {
             >
               Next
             </button>
-            {(speaking || status === "paused") && (
-              <button id="rtm-stop" className="rtm-secondary" onClick={stop}>
-                Stop
-              </button>
-            )}
+            <button id="rtm-stop" className="rtm-secondary" onClick={stop}>
+              Stop
+            </button>
           </div>
           <div className="rtm-picks">
             <label>
@@ -609,12 +632,19 @@ export function DocReader() {
                     setVoice(next);
                     voiceRef.current = next;
                     synthCache.current.clear();
+                    kokoroFailedRef.current = false;
+                    setKokoroFailed(false);
+                    try {
+                      ensureWorker();
+                    } catch (e) {
+                      failKokoro(`Natural voice could not start. ${(e as Error).message}`);
+                    }
                   }
                 }}
               >
                 <optgroup label="Natural voice">
                   {KOKORO_VOICES.map((v) => (
-                    <option key={v.id} value={v.id} disabled={appleMobile || kokoroFailed}>
+                    <option key={v.id} value={v.id}>
                       {v.label}
                     </option>
                   ))}
@@ -646,6 +676,24 @@ export function DocReader() {
                 ))}
               </select>
             </label>
+            {!kokoroReady && !kokoroFailed && (
+              <button
+                id="rtm-download-voice"
+                type="button"
+                className="rtm-secondary"
+                onClick={() => {
+                  setEngine("kokoro");
+                  engineRef.current = "kokoro";
+                  try {
+                    ensureWorker();
+                  } catch (e) {
+                    failKokoro(`Natural voice could not start. ${(e as Error).message}`);
+                  }
+                }}
+              >
+                {kokoroStarted ? "Downloading natural voice" : "Download natural voice"}
+              </button>
+            )}
             <button type="button" className="rtm-secondary" onClick={() => fileRef.current?.click()}>
               Open
             </button>

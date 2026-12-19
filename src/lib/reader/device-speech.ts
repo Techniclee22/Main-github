@@ -64,7 +64,7 @@ export async function speakDeviceChunk(
   signal: { cancelled: () => boolean },
 ): Promise<void> {
   if (!deviceSpeechAvailable()) throw new Error("Device speech is not available in this browser.");
-  const voices = await waitForDeviceVoices();
+  const voices = window.speechSynthesis.getVoices();
   if (signal.cancelled()) return;
 
   await new Promise<void>((resolve, reject) => {
@@ -74,20 +74,17 @@ export async function speakDeviceChunk(
       : undefined;
     if (match) utterance.voice = match;
     utterance.rate = options.rate ?? 1;
-    utterance.onend = () => resolve();
+    utterance.onend = () => {
+      if (!signal.cancelled()) resolve();
+    };
     utterance.onerror = (event) => {
-      if (event.error === "canceled" || event.error === "interrupted") resolve();
+      if (signal.cancelled() || event.error === "canceled" || event.error === "interrupted") resolve();
       else reject(new Error(event.error || "Device speech failed."));
     };
-    const start = () => {
-      if (signal.cancelled()) {
-        resolve();
-        return;
-      }
-      window.speechSynthesis.speak(utterance);
-    };
-    // First utterance should start in the gesture turn when voices are already known.
-    if (voices.length) start();
-    else window.setTimeout(start, 40);
+    if (signal.cancelled()) {
+      resolve();
+      return;
+    }
+    window.speechSynthesis.speak(utterance);
   });
 }

@@ -9,6 +9,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "test:reader": "node --test scripts/reader-columns.test.mjs",
     "check": "npm --prefix desktop run check",
     "desktop": "npm --prefix desktop start",
     "desktop:install": "npm --prefix desktop install",

@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 // Kokoro-82M in a worker so synthesis never blocks the UI.
-import { KokoroTTS } from "kokoro-js";
+import { KokoroTTS, env } from "kokoro-js";
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
 let tts: KokoroTTS | null = null;
@@ -9,7 +9,14 @@ let loading: Promise<void> | null = null;
 async function load() {
   if (tts) return;
   if (!loading) {
-    // WASM q4 on every device: WebGPU hung on the test box, and q4f16 produced NaN (silent) audio.
+    // q4 WASM. q4f16 previously produced NaN silence, so it stays unused.
+    // Single-thread WASM keeps iOS Safari under its memory and SharedArrayBuffer limits.
+    try {
+      const wasm = (env as unknown as { backends?: { onnx?: { wasm?: { numThreads: number } } } }).backends?.onnx?.wasm;
+      if (wasm) wasm.numThreads = 1;
+    } catch {
+      // Older kokoro-js builds ignore thread caps.
+    }
     const gpu = false;
     const opts = gpu ? { dtype: "fp32" as const, device: "webgpu" as const } : { dtype: "q4" as const, device: "wasm" as const };
     loading = KokoroTTS.from_pretrained(MODEL_ID, {
