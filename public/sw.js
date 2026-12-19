@@ -1,4 +1,4 @@
-const CACHE = "rtm-shell-v1";
+const CACHE = "rtm-shell-v2";
 const SHELL = [
   "/",
   "/manifest.webmanifest",

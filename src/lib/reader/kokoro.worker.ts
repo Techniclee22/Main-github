@@ -47,7 +47,7 @@ onmessage = (ev: MessageEvent) => {
         await load();
         const t0 = performance.now();
         const audio = await tts!.generate(msg.text || "", {
-          voice: (msg.voice || "af_heart") as never,
+          voice: (msg.voice || "bm_george") as never,
           speed: msg.speed ?? 1,
         });
         const samples = audio.audio as Float32Array;

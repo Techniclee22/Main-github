@@ -79,13 +79,15 @@ export async function speakDeviceChunk(
       if (event.error === "canceled" || event.error === "interrupted") resolve();
       else reject(new Error(event.error || "Device speech failed."));
     };
-    // Chrome can drop an utterance if speak() follows cancel() in the same turn.
-    window.setTimeout(() => {
+    const start = () => {
       if (signal.cancelled()) {
         resolve();
         return;
       }
       window.speechSynthesis.speak(utterance);
-    }, 40);
+    };
+    // First utterance should start in the gesture turn when voices are already known.
+    if (voices.length) start();
+    else window.setTimeout(start, 40);
   });
 }

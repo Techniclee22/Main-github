@@ -1,8 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { prepareDocument, type Chunk } from "@/lib/reader/text";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { PdfPages } from "@/components/PdfPages";
+import { chunksFromPlainText } from "@/lib/reader/text";
+import type { ReaderChunk } from "@/lib/reader/boxes";
+import type { PdfPageModel } from "@/lib/reader/pdf";
 import { GaplessPlayer } from "@/lib/reader/player";
+import {
+  audioUnlockState,
+  getAudioContext,
+  isAppleMobile,
+  unlockAudioFromGesture,
+} from "@/lib/reader/audio-unlock";
 import {
   cancelDeviceSpeech,
   deviceSpeechAvailable,
@@ -20,19 +30,9 @@ import {
 } from "@/lib/reader/voices";
 
 type Status = "idle" | "loading-file" | "loading-voice" | "speaking" | "paused" | "done" | "error";
-type Metrics = {
-  clickAt: number | null;
-  firstAudioMs: number | null;
-  modelReadyMs: number | null;
-  chunks: { index: number; start: number; end: number; synthMs: number; chars: number }[];
-  underruns: number;
-  voice: string;
-  engine: VoiceEngine;
-};
 
 declare global {
   interface Window {
-    __rtmMetrics?: Metrics;
     __rtmLoadText?: (text: string, name?: string) => void;
     __rtmState?: () => {
       status: Status;
@@ -42,21 +42,31 @@ declare global {
       error: string;
       progress: string;
       kokoroReady: boolean;
+      current: number;
+      pageCount: number;
+      highlightCount: number;
     };
+    __rtmAudio?: () => ReturnType<typeof audioUnlockState> & { status: Status; engine: VoiceEngine };
   }
 }
 
 const PREFETCH = 2;
-const STARTUP_SECONDS = 10;
+const STARTUP_SECONDS = 4;
 const SENTENCE_GAP = 0.12;
 const PARAGRAPH_GAP = 0.35;
+const KOKORO_LOAD_MS = 45000;
+
 export function DocReader() {
   const [status, setStatus] = useState<Status>("idle");
   const [docName, setDocName] = useState("");
-  const [chunks, setChunks] = useState<Chunk[]>([]);
+  const [chunks, setChunks] = useState<ReaderChunk[]>([]);
+  const [pages, setPages] = useState<PdfPageModel[]>([]);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [current, setCurrent] = useState(-1);
   const [progress, setProgress] = useState("");
+  const [progressPct, setProgressPct] = useState(0);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [engine, setEngine] = useState<VoiceEngine>("kokoro");
   const [voice, setVoice] = useState(DEFAULT_KOKORO_VOICE);
   const [deviceVoices, setDeviceVoices] = useState<DeviceVoice[]>([]);
@@ -67,6 +77,7 @@ export function DocReader() {
   const [dragging, setDragging] = useState(false);
   const [kokoroReady, setKokoroReady] = useState(false);
   const [kokoroFailed, setKokoroFailed] = useState(false);
+  const [appleMobile, setAppleMobile] = useState(false);
 
   const workerRef = useRef<Worker | null>(null);
   const modelReady = useRef(false);
@@ -75,60 +86,56 @@ export function DocReader() {
   const synthCache = useRef(new Map<number, Promise<SynthResult>>());
   const nextId = useRef(1);
   const playerRef = useRef<GaplessPlayer | null>(null);
-  const ctxRef = useRef<AudioContext | null>(null);
   const session = useRef(0);
-  const chunksRef = useRef<Chunk[]>([]);
+  const chunksRef = useRef<ReaderChunk[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   const engineRef = useRef<VoiceEngine>("kokoro");
   const voiceRef = useRef(DEFAULT_KOKORO_VOICE);
   const deviceVoiceRef = useRef("");
   const speedRef = useRef(1);
-  const metrics = useRef<Metrics>({
-    clickAt: null,
-    firstAudioMs: null,
-    modelReadyMs: null,
-    chunks: [],
-    underruns: 0,
-    voice: DEFAULT_KOKORO_VOICE,
-    engine: "kokoro",
-  });
+  const kokoroFailedRef = useRef(false);
+  const appleRef = useRef(false);
 
-  useEffect(() => {
-    chunksRef.current = chunks;
-  }, [chunks]);
-  useEffect(() => {
-    engineRef.current = engine;
-  }, [engine]);
-  useEffect(() => {
-    voiceRef.current = voice;
-  }, [voice]);
-  useEffect(() => {
-    deviceVoiceRef.current = deviceVoice;
-  }, [deviceVoice]);
-  useEffect(() => {
-    speedRef.current = speed;
-  }, [speed]);
+  useEffect(() => { chunksRef.current = chunks; }, [chunks]);
+  useEffect(() => { engineRef.current = engine; }, [engine]);
+  useEffect(() => { voiceRef.current = voice; }, [voice]);
+  useEffect(() => { deviceVoiceRef.current = deviceVoice; }, [deviceVoice]);
+  useEffect(() => { speedRef.current = speed; }, [speed]);
+  useEffect(() => { kokoroFailedRef.current = kokoroFailed; }, [kokoroFailed]);
+
+  const failKokoro = useCallback((reason: string) => {
+    kokoroFailedRef.current = true;
+    setKokoroFailed(true);
+    setEngine("device");
+    engineRef.current = "device";
+    setNotice(reason);
+    setProgress("");
+    setProgressPct(0);
+  }, []);
 
   const ensureWorker = useCallback(() => {
     if (workerRef.current) return workerRef.current;
     const w = new Worker(new URL("../lib/reader/kokoro.worker.ts", import.meta.url), { type: "module" });
-    const t0 = performance.now();
+    const timer = window.setTimeout(() => {
+      if (!modelReady.current) failKokoro("Natural voice took too long to load. Playing with the device voice.");
+    }, KOKORO_LOAD_MS);
     w.onmessage = (ev) => {
       const m = ev.data;
       if (m.type === "progress" && m.event?.status === "progress" && typeof m.event.progress === "number") {
-        if (!modelReady.current) setProgress(`Downloading natural voice… ${Math.round(m.event.progress)}%`);
+        if (!modelReady.current) {
+          const pct = Math.round(m.event.progress);
+          setProgressPct(pct);
+          setProgress(`Downloading natural voice ${pct}%`);
+        }
       } else if (m.type === "ready") {
+        window.clearTimeout(timer);
         modelReady.current = true;
         setKokoroReady(true);
-        metrics.current.modelReadyMs = Math.round(performance.now() - t0);
-        setProgress((currentProgress) => (currentProgress.startsWith("Downloading natural voice") ? "" : currentProgress));
+        setProgress("");
+        setProgressPct(100);
       } else if (m.type === "error") {
-        setKokoroFailed(true);
-        setError(`Natural voice could not load: ${m.error}. Device voice is available.`);
-        if (engineRef.current === "kokoro") {
-          setEngine("device");
-          engineRef.current = "device";
-        }
+        window.clearTimeout(timer);
+        failKokoro(`Natural voice could not load on this device. ${m.error}`);
       } else if (m.type === "audio") {
         pending.current.get(m.id)?.({ samples: m.samples, sampleRate: m.sampleRate, synthMs: m.synthMs });
         pending.current.delete(m.id);
@@ -137,49 +144,49 @@ export function DocReader() {
         setError(`Could not make audio: ${m.error}`);
       }
     };
+    w.onerror = () => failKokoro("Natural voice failed to start. Playing with the device voice.");
     w.postMessage({ type: "load" });
     workerRef.current = w;
     return w;
-  }, []);
+  }, [failKokoro]);
 
   useEffect(() => {
-    window.__rtmMetrics = metrics.current;
     window.__rtmState = () => ({
       status,
       engine,
       voice: engine === "device" ? deviceVoice : voice,
       chunks: chunks.map((chunk) => chunk.text),
-      error,
+      error: error || notice,
       progress,
       kokoroReady,
+      current,
+      pageCount: pages.length,
+      highlightCount: document.querySelectorAll(".rtm-hit.is-active, .rtm-chunk.is-active").length,
     });
-  }, [status, engine, voice, deviceVoice, chunks, error, progress, kokoroReady]);
+    window.__rtmAudio = () => ({ ...audioUnlockState(), status, engine });
+  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, current, pages.length]);
 
   useEffect(() => {
-    try {
-      ensureWorker();
-    } catch (e) {
-      console.error(e);
-      queueMicrotask(() => setKokoroFailed(true));
+    const apple = isAppleMobile();
+    appleRef.current = apple;
+    queueMicrotask(() => setAppleMobile(apple));
+    if (apple) {
+      queueMicrotask(() => failKokoro("iPhone and iPad cannot reliably run the 305 MB natural voice. Using the device voice so Play always makes sound."));
+    } else {
+      try {
+        ensureWorker();
+      } catch (e) {
+        console.error(e);
+        queueMicrotask(() => failKokoro("Natural voice could not start. Using the device voice."));
+      }
     }
     if (deviceSpeechAvailable()) {
       void listDeviceVoices().then((list) => {
         setDeviceVoices(list);
-        setDeviceVoice((current) => pickDefaultDeviceVoice(list, current) || "");
+        setDeviceVoice((currentVoice) => pickDefaultDeviceVoice(list, currentVoice) || "");
       });
     }
-  }, [ensureWorker]);
-
-  const persistEngine = (next: VoiceEngine) => {
-    setEngine(next);
-    engineRef.current = next;
-  };
-
-  const persistVoice = (next: string) => {
-    setVoice(next);
-    voiceRef.current = next;
-    synthCache.current.clear();
-  };
+  }, [ensureWorker, failKokoro]);
 
   const synth = useCallback(
     (index: number) => {
@@ -189,7 +196,6 @@ export function DocReader() {
       const w = ensureWorker();
       const id = nextId.current++;
       const p = new Promise<SynthResult>((resolve, reject) => {
-        pending.current.set(id, resolve);
         const timer = window.setTimeout(() => {
           if (pending.current.has(id)) {
             pending.current.delete(id);
@@ -221,12 +227,6 @@ export function DocReader() {
     const list = chunksRef.current;
     if (!list.length) return;
     const my = ++session.current;
-    metrics.current.clickAt = performance.now();
-    metrics.current.firstAudioMs = 0;
-    metrics.current.chunks = [];
-    metrics.current.underruns = 0;
-    metrics.current.engine = "device";
-    metrics.current.voice = deviceVoiceRef.current || "device";
     setError("");
     setStatus("speaking");
     for (let i = from; i < list.length; i += 1) {
@@ -247,7 +247,6 @@ export function DocReader() {
     }
     if (session.current === my) {
       setStatus("done");
-      setCurrent(-1);
     }
   }, []);
 
@@ -256,22 +255,26 @@ export function DocReader() {
       const list = chunksRef.current;
       if (!list.length) return;
       const my = ++session.current;
-      metrics.current.clickAt = performance.now();
-      metrics.current.firstAudioMs = null;
-      metrics.current.chunks = [];
-      metrics.current.underruns = 0;
-      metrics.current.engine = "kokoro";
-      metrics.current.voice = voiceRef.current;
-      if (!ctxRef.current) ctxRef.current = new AudioContext();
-      const ctx = ctxRef.current;
-      await ctx.resume();
+      const ctx = getAudioContext();
+      if (!ctx) {
+        await playDevice(from);
+        return;
+      }
+      if (ctx.state === "suspended") {
+        try {
+          await ctx.resume();
+        } catch {
+          failKokoro("This browser could not start Web Audio. Switching to the device voice.");
+          await playDevice(from);
+          return;
+        }
+      }
       if (!playerRef.current) playerRef.current = new GaplessPlayer(ctx);
       const player = playerRef.current;
       player.reset();
       synthCache.current.clear();
       setStatus(modelReady.current ? "speaking" : "loading-voice");
 
-      let highlightTimer: number | undefined;
       const tick = () => {
         if (session.current !== my) return;
         const now = ctx.currentTime;
@@ -282,14 +285,14 @@ export function DocReader() {
           setStatus("done");
           return;
         }
-        highlightTimer = window.setTimeout(tick, 120);
+        window.setTimeout(tick, 120);
       };
 
       try {
         const ready: SynthResult[] = [];
         let readySeconds = 0;
         let fetched = from;
-        while (fetched < list.length && readySeconds < STARTUP_SECONDS && fetched - from < 4) {
+        while (fetched < list.length && readySeconds < STARTUP_SECONDS && fetched - from < 3) {
           for (let k = fetched; k <= Math.min(list.length - 1, fetched + PREFETCH); k += 1) void synth(k);
           const a = await synth(fetched);
           if (session.current !== my) return;
@@ -303,51 +306,66 @@ export function DocReader() {
           for (let k = i; k <= Math.min(list.length - 1, i + PREFETCH); k += 1) void synth(k);
           const audio = i - from < ready.length ? ready[i - from] : await synth(i);
           if (session.current !== my) return;
-          if (player.wouldUnderrun()) metrics.current.underruns += 1;
           const prev = list[i - 1];
           const gap = i === from ? 0 : prev?.paragraphEnd ? PARAGRAPH_GAP : SENTENCE_GAP;
-          const entry = player.schedule(i, audio.samples, audio.sampleRate, gap);
-          if (metrics.current.firstAudioMs === null && metrics.current.clickAt !== null) {
-            metrics.current.firstAudioMs = Math.round((entry.start - ctx.currentTime) * 1000 + (performance.now() - metrics.current.clickAt));
+          player.schedule(i, audio.samples, audio.sampleRate, gap);
+          if (i === from) {
             setStatus("speaking");
             tick();
           }
-          metrics.current.chunks.push({ index: i, start: entry.start, end: entry.end, synthMs: Math.round(audio.synthMs), chars: list[i].text.length });
           synthCache.current.delete(i - 1);
         }
       } catch (e) {
         if (session.current !== my) return;
-        setError(`Natural voice failed: ${(e as Error).message}. Switching to device voice.`);
-        persistEngine("device");
+        failKokoro(`Natural voice failed: ${(e as Error).message}. Switching to the device voice.`);
         await playDevice(from);
       }
-      void highlightTimer;
     },
-    [playDevice, synth],
+    [failKokoro, playDevice, synth],
   );
 
-  const play = useCallback(
-    async (from = 0) => {
-      if (engineRef.current === "device" || kokoroFailed) {
-        await playDevice(from);
+  const playFromGesture = useCallback(
+    (from = 0) => {
+      unlockAudioFromGesture();
+      const useDevice =
+        engineRef.current === "device" ||
+        kokoroFailedRef.current ||
+        appleRef.current ||
+        !modelReady.current;
+      if (useDevice) {
+        if (!modelReady.current && !appleRef.current && !kokoroFailedRef.current) {
+          setNotice("Natural voice is still loading. Playing with the device voice now.");
+          setEngine("device");
+          engineRef.current = "device";
+        }
+        void playDevice(from);
         return;
       }
-      await playKokoro(from);
+      void playKokoro(from);
     },
-    [kokoroFailed, playDevice, playKokoro],
+    [playDevice, playKokoro],
+  );
+
+  const loadPrepared = useCallback(
+    (nextChunks: ReaderChunk[], name: string, nextPages: PdfPageModel[] = [], doc: PDFDocumentProxy | null = null) => {
+      stop();
+      chunksRef.current = nextChunks;
+      setChunks(nextChunks);
+      setPages(nextPages);
+      setPdfDoc(doc);
+      setDocName(name);
+      setError(nextChunks.length ? "" : "No readable text found.");
+      setStatus("idle");
+      setCurrent(-1);
+    },
+    [stop],
   );
 
   const loadText = useCallback(
     (text: string, name = "Pasted text") => {
-      stop();
-      const built = prepareDocument(text);
-      chunksRef.current = built;
-      setChunks(built);
-      setDocName(name);
-      setError(built.length ? "" : "No readable text found.");
-      setStatus("idle");
+      loadPrepared(chunksFromPlainText(text), name);
     },
-    [stop],
+    [loadPrepared],
   );
 
   useEffect(() => {
@@ -359,24 +377,28 @@ export function DocReader() {
       stop();
       setStatus("loading-file");
       setError("");
+      setNotice("");
       try {
         if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
-          const { extractPdfText } = await import("@/lib/reader/pdf");
-          const res = await extractPdfText(await file.arrayBuffer(), (info) => {
+          const { openPdf } = await import("@/lib/reader/pdf");
+          const res = await openPdf(await file.arrayBuffer(), (info) => {
             if (info.stage === "ocr") {
-              const extra = info.detail ? ` (${info.detail})` : "";
-              setProgress(`OCR page ${info.ocrPage} of ${info.ocrTotal}…${extra}`);
+              const extra = info.detail ? ` ${info.detail}` : "";
+              setProgress(`OCR page ${info.ocrPage} of ${info.ocrTotal}${extra}`);
+              setProgressPct(Math.round(((info.ocrPage || 1) / (info.ocrTotal || 1)) * 100));
             } else {
-              setProgress(`Reading PDF… page ${info.page}/${info.total}`);
+              setProgress(`Reading PDF page ${info.page} of ${info.total}`);
+              setProgressPct(Math.round((info.page / info.total) * 100));
             }
           });
           setProgress("");
-          if (!res.text.trim()) {
+          setProgressPct(0);
+          if (!res.chunks.length) {
             setError("No readable text found in this PDF, even after OCR.");
             setStatus("idle");
             return;
           }
-          loadText(res.text, file.name);
+          loadPrepared(res.chunks, file.name, res.pages, res.doc);
         } else {
           loadText(await file.text(), file.name);
         }
@@ -385,15 +407,35 @@ export function DocReader() {
         setStatus("idle");
       }
     },
-    [loadText, stop],
+    [loadPrepared, loadText, stop],
   );
 
   const speaking = status === "speaking" || status === "loading-voice";
   const usingDevice = engine === "device";
+  const hasDoc = chunks.length > 0;
+  const statusText =
+    error ||
+    notice ||
+    progress ||
+    (status === "loading-voice"
+      ? "Preparing natural voice. Device voice can play now."
+      : status === "loading-file"
+        ? "Opening file"
+        : status === "done"
+          ? "Finished"
+          : status === "paused"
+            ? "Paused"
+            : status === "speaking"
+              ? usingDevice
+                ? "Playing with the device voice"
+                : "Playing"
+              : hasDoc
+                ? "Tap a sentence to start, or press Play"
+                : "Open a PDF or paste text");
 
   return (
     <main
-      className={`rtm ${dragging ? "rtm-drag" : ""}`}
+      className={`rtm ${dragging ? "rtm-drag" : ""} ${hasDoc ? "has-doc" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
         setDragging(true);
@@ -407,42 +449,46 @@ export function DocReader() {
       }}
     >
       <header className="rtm-head">
-        <h1>Read to Me</h1>
-        <p>Open a PDF or text file and hear it read aloud.</p>
+        <p className="rtm-kicker">Read to Me</p>
+        <h1>{hasDoc ? docName : "Listen to a page"}</h1>
+        {!hasDoc && <p>Open a PDF or paste text. Tap any sentence to start reading there.</p>}
       </header>
 
-      <section className="rtm-open">
-        <button className="rtm-primary" onClick={() => fileRef.current?.click()}>
-          Open PDF or text file
-        </button>
-        <button className="rtm-secondary" onClick={() => setPasteOpen((v) => !v)}>
-          Paste text
-        </button>
-        <input
-          ref={fileRef}
-          id="rtm-file"
-          type="file"
-          accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
-          hidden
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void openFile(f);
-            e.target.value = "";
-          }}
-        />
-      </section>
+      {!hasDoc && (
+        <section className="rtm-open">
+          <button className="rtm-primary" onClick={() => fileRef.current?.click()}>
+            Open PDF or text
+          </button>
+          <button className="rtm-secondary" onClick={() => setPasteOpen((v) => !v)}>
+            Paste text
+          </button>
+        </section>
+      )}
 
-      {pasteOpen && (
+      <input
+        ref={fileRef}
+        id="rtm-file"
+        type="file"
+        accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void openFile(f);
+          e.target.value = "";
+        }}
+      />
+
+      {pasteOpen && !hasDoc && (
         <section className="rtm-paste">
           <textarea
             id="rtm-paste"
             value={pasteText}
             onChange={(e) => setPasteText(e.target.value)}
             placeholder="Paste text here"
-            rows={6}
+            rows={7}
           />
           <button
-            className="rtm-secondary"
+            className="rtm-primary"
             onClick={() => {
               loadText(pasteText);
               setPasteOpen(false);
@@ -453,157 +499,158 @@ export function DocReader() {
         </section>
       )}
 
-      <section className="rtm-voicebar" aria-label="Voice">
-        <label>
-          Engine{" "}
-          <select
-            id="rtm-engine"
-            value={engine}
-            onChange={(e) => {
-              const next = e.target.value as VoiceEngine;
-              stop();
-              persistEngine(next);
-            }}
-          >
-            <option value="kokoro">Natural voice (Kokoro)</option>
-            <option value="device">Device voice</option>
-          </select>
-        </label>
-        {usingDevice ? (
-          <label>
-            Voice{" "}
-            <select
-              id="rtm-device-voice"
-              value={deviceVoice}
-              onChange={(e) => setDeviceVoice(e.target.value)}
-            >
-              {deviceVoices.length === 0 && <option value="">Default device voice</option>}
-              {deviceVoices.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name} ({v.lang})
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : (
-          <label>
-            Voice{" "}
-            <select id="rtm-voice" value={voice} onChange={(e) => persistVoice(e.target.value)}>
-              {KOKORO_VOICES.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <label>
-          Speed{" "}
-          <select
-            id="rtm-speed"
-            value={speed}
-            onChange={(e) => {
-              setSpeed(Number(e.target.value));
-              synthCache.current.clear();
-            }}
-          >
-            {[0.8, 0.9, 1, 1.1, 1.25, 1.5].map((s) => (
-              <option key={s} value={s}>
-                {s}×
-              </option>
-            ))}
-          </select>
-        </label>
-        {!usingDevice && !kokoroReady && !kokoroFailed && (
-          <button
-            id="rtm-use-device"
-            className="rtm-secondary"
-            onClick={() => {
-              persistEngine("device");
-            }}
-          >
-            Use device voice now
-          </button>
-        )}
-      </section>
+      <div className="rtm-status-row" role="status">
+        <p className="rtm-status">{statusText}</p>
+        {(progressPct > 0 && progressPct < 100) || status === "loading-file" || status === "loading-voice" ? (
+          <div className="rtm-meter" aria-hidden="true">
+            <span style={{ width: `${Math.max(8, progressPct)}%` }} />
+          </div>
+        ) : null}
+      </div>
 
-      {chunks.length > 0 && (
-        <section className="rtm-controls" aria-label="Playback">
-          <span className="rtm-doc" title={docName}>{docName}</span>
-          {!speaking && status !== "paused" && (
-            <button id="rtm-read" className="rtm-primary" onClick={() => void play(status === "done" ? 0 : Math.max(0, current))}>
-              {status === "done" ? "Read again" : "Read"}
-            </button>
-          )}
-          {speaking && (
-            <button
-              id="rtm-pause"
-              className="rtm-secondary"
-              onClick={async () => {
-                if (usingDevice) pauseDeviceSpeech();
-                else await playerRef.current?.pause();
-                setStatus("paused");
-              }}
-            >
-              Pause
-            </button>
-          )}
-          {status === "paused" && (
-            <button
-              id="rtm-resume"
-              className="rtm-primary"
-              onClick={async () => {
-                if (usingDevice) resumeDeviceSpeech();
-                else await playerRef.current?.resume();
-                setStatus("speaking");
-              }}
-            >
-              Resume
-            </button>
-          )}
-          {(speaking || status === "paused") && (
-            <button id="rtm-stop" className="rtm-secondary" onClick={stop}>
-              Stop
-            </button>
-          )}
-        </section>
-      )}
-
-      <p className="rtm-status" role="status">
-        {error ||
-          progress ||
-          (status === "loading-voice"
-            ? "Preparing natural voice… you can switch to device voice now."
-            : status === "loading-file"
-              ? "Opening file…"
-              : status === "done"
-                ? "Finished."
-                : usingDevice
-                  ? "Using device voice."
-                  : kokoroReady
-                    ? "Natural voice ready."
-                    : "Downloading natural voice in the background…")}
-      </p>
-
-      {chunks.length > 0 && (
+      {pdfDoc && pages.length > 0 ? (
+        <PdfPages
+          doc={pdfDoc}
+          pages={pages}
+          chunks={chunks}
+          current={current}
+          pageCount={pages.length}
+          onSelectChunk={(index) => playFromGesture(index)}
+        />
+      ) : hasDoc ? (
         <article className="rtm-text" id="rtm-text">
           {chunks.map((c, i) => (
-            <span
+            <button
               key={i}
+              type="button"
               data-chunk={i}
-              className={`rtm-chunk ${i === current ? "rtm-current" : ""}`}
-              onClick={() => void play(i)}
+              className={`rtm-chunk ${i === current ? "is-active" : ""}`}
+              onClick={() => playFromGesture(i)}
             >
-              {c.text}{" "}
-              {c.paragraphEnd && (
-                <>
-                  <br />
-                  <br />
-                </>
-              )}
-            </span>
+              {c.text}
+            </button>
           ))}
         </article>
+      ) : null}
+
+      {hasDoc && (
+        <nav className="rtm-dock" aria-label="Player">
+          <div className="rtm-transport">
+            <button
+              type="button"
+              className="rtm-icon"
+              aria-label="Previous sentence"
+              onClick={() => playFromGesture(Math.max(0, (current < 0 ? 0 : current) - 1))}
+            >
+              Prev
+            </button>
+            {!speaking && status !== "paused" ? (
+              <button id="rtm-read" className="rtm-primary" onClick={() => playFromGesture(status === "done" ? 0 : Math.max(0, current))}>
+                {status === "done" ? "Play again" : "Play"}
+              </button>
+            ) : null}
+            {speaking ? (
+              <button
+                id="rtm-pause"
+                className="rtm-secondary"
+                onClick={async () => {
+                  if (usingDevice) pauseDeviceSpeech();
+                  else await playerRef.current?.pause();
+                  setStatus("paused");
+                }}
+              >
+                Pause
+              </button>
+            ) : null}
+            {status === "paused" ? (
+              <button
+                id="rtm-resume"
+                className="rtm-primary"
+                onClick={() => {
+                  unlockAudioFromGesture();
+                  if (usingDevice) resumeDeviceSpeech();
+                  else void playerRef.current?.resume();
+                  setStatus("speaking");
+                }}
+              >
+                Resume
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="rtm-icon"
+              aria-label="Next sentence"
+              onClick={() => playFromGesture(Math.min(chunks.length - 1, Math.max(0, current) + 1))}
+            >
+              Next
+            </button>
+            {(speaking || status === "paused") && (
+              <button id="rtm-stop" className="rtm-secondary" onClick={stop}>
+                Stop
+              </button>
+            )}
+          </div>
+          <div className="rtm-picks">
+            <label>
+              Voice
+              <select
+                id={usingDevice ? "rtm-device-voice" : "rtm-voice"}
+                value={usingDevice ? `device:${deviceVoice}` : voice}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  stop();
+                  if (next.startsWith("device:")) {
+                    setEngine("device");
+                    engineRef.current = "device";
+                    setDeviceVoice(next.slice(7));
+                  } else {
+                    setEngine("kokoro");
+                    engineRef.current = "kokoro";
+                    setVoice(next);
+                    voiceRef.current = next;
+                    synthCache.current.clear();
+                  }
+                }}
+              >
+                <optgroup label="Natural voice">
+                  {KOKORO_VOICES.map((v) => (
+                    <option key={v.id} value={v.id} disabled={appleMobile || kokoroFailed}>
+                      {v.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Device voice">
+                  <option value="device:">Default device voice</option>
+                  {deviceVoices.map((v) => (
+                    <option key={v.id} value={`device:${v.id}`}>
+                      {v.name}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </label>
+            <label>
+              Speed
+              <select
+                id="rtm-speed"
+                value={speed}
+                onChange={(e) => {
+                  setSpeed(Number(e.target.value));
+                  synthCache.current.clear();
+                }}
+              >
+                {[0.8, 0.9, 1, 1.1, 1.25, 1.5].map((s) => (
+                  <option key={s} value={s}>
+                    {s}x
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" className="rtm-secondary" onClick={() => fileRef.current?.click()}>
+              Open
+            </button>
+          </div>
+        </nav>
       )}
     </main>
   );

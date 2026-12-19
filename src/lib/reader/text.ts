@@ -48,6 +48,10 @@ export function splitSentences(paragraph: string): string[] {
 
 export type Chunk = { text: string; sentences: string[]; paragraphEnd: boolean };
 
+export function chunksFromPlainText(raw: string) {
+  return prepareDocument(raw).map((chunk) => ({ ...chunk, page: 0, boxes: [] }));
+}
+
 /**
  * Group sentences into synth chunks of up to `max` characters. Chunks are long
  * enough that the next chunk is synthesized before the current one finishes. Playback joins chunks
@@ -95,5 +99,16 @@ function hardSplit(sentence: string, max: number): string[] {
 }
 
 export function prepareDocument(raw: string): Chunk[] {
-  return buildChunks(reflowDocument(raw));
+  const chunks: Chunk[] = [];
+  for (const paragraph of reflowDocument(raw)) {
+    const sentences = splitSentences(paragraph);
+    sentences.forEach((sentence, index) => {
+      chunks.push({
+        text: sentence,
+        sentences: [sentence],
+        paragraphEnd: index === sentences.length - 1,
+      });
+    });
+  }
+  return chunks;
 }
