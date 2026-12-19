@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Fraunces, Source_Sans_3 } from "next/font/google";
+import { PwaRegister } from "@/components/PwaRegister";
 import "./globals.css";
 
 const fraunces = Fraunces({
@@ -15,15 +16,21 @@ const sourceSans = Source_Sans_3({
 });
 
 export const metadata: Metadata = {
-  title: "Read to Me — hear what’s on your screen",
-  description:
-    "Share a tab, PDF, or app window and hear the text spoken aloud. Assistive screen reading for anyone who needs the world spoken.",
+  title: "Read to Me",
+  description: "Open a PDF or text file and hear it read aloud on any device.",
   applicationName: "Read to Me",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     title: "Read to Me",
     statusBarStyle: "default",
+  },
+  icons: {
+    icon: [
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon.svg", type: "image/svg+xml" },
+    ],
+    apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180" }],
   },
 };
 
@@ -40,7 +47,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${fraunces.variable} ${sourceSans.variable}`}>
-      <body>{children}</body>
+      <body>
+        <PwaRegister />
+        {children}
+      </body>
     </html>
   );
 }

@@ -13,6 +13,8 @@
 
 # tesseract language data downloaded next to the Electron app
 /desktop/*.traineddata
+# Copied from node_modules at install/build so OCR stays same-origin
+/public/tesseract/
 
 # next.js
 /.next/

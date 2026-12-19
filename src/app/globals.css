@@ -601,7 +601,9 @@ a {
 .rtm-drag { outline: 3px dashed #0f4c4a; outline-offset: -8px; }
 .rtm-head h1 { margin: 0 0 4px; font-size: 2rem; }
 .rtm-head p { margin: 0 0 20px; opacity: 0.8; }
-.rtm-open, .rtm-controls, .rtm-paste { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.rtm-open, .rtm-controls, .rtm-paste, .rtm-voicebar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.rtm-voicebar label, .rtm-controls label { display: inline-flex; gap: 6px; align-items: center; }
+.rtm select { font: inherit; border-radius: 999px; padding: 8px 12px; border: 1px solid #0f4c4a; background: #fff; color: #0f4c4a; max-width: 100%; }
 .rtm-paste { flex-direction: column; align-items: stretch; }
 .rtm-paste textarea { width: 100%; font: inherit; padding: 10px; }
 .rtm button { font: inherit; border-radius: 999px; padding: 10px 18px; border: 1px solid #0f4c4a; cursor: pointer; }

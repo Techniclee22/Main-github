@@ -1,5 +1,16 @@
-# Web experiment (frozen)
+# Web / PWA reader
 
-The product is the Mac floating pill in `desktop/`.
+This Next.js app is the Read to Me web reader.
 
-This Next.js app is an earlier paste-and-share reader. Leave it alone unless someone explicitly asks to revive the web path.
+- Open a text PDF, scanned PDF, `.txt` / `.md`, or paste text.
+- Scanned pages with little or no text layer are rendered in the browser and read with `tesseract.js`.
+- Default speech is in-browser Kokoro-82M, starting on the British male `bm_george` voice.
+- Device `speechSynthesis` is available immediately while Kokoro downloads, if Kokoro fails, or if you pick Device voice.
+- The app is installable as a PWA (`manifest.webmanifest` + `/sw.js` app-shell cache).
+
+```bash
+npm install
+npm run dev
+npm run build
+npm start
+```

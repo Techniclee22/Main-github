@@ -1,27 +1,94 @@
-// Client-side PDF text extraction with pdf.js. Nothing is uploaded.
+// Client-side PDF text extraction with pdf.js. Pages with no usable text layer
+// are rendered to canvas and read with tesseract.js. Nothing is uploaded.
+
+import type { PDFPageProxy } from "pdfjs-dist";
+import { recognizeImageText, terminateOcrWorker } from "@/lib/reader/ocr";
 
 type Item = { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean };
 
+const MIN_TEXT_CHARS = 24;
+
+export type PdfProgress = {
+  page: number;
+  total: number;
+  stage: "text" | "ocr";
+  ocrPage?: number;
+  ocrTotal?: number;
+  detail?: string;
+};
+
 export async function extractPdfText(
   data: ArrayBuffer,
-  onProgress?: (page: number, total: number) => void,
-): Promise<{ text: string; pages: number; emptyPages: number }> {
+  onProgress?: (progress: PdfProgress) => void,
+): Promise<{ text: string; pages: number; emptyPages: number; ocrPages: number }> {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
   const doc = await pdfjs.getDocument({ data: new Uint8Array(data) }).promise;
-  const pages: string[] = [];
-  let emptyPages = 0;
+  const pageTexts: string[] = [];
+  const needsOcr: number[] = [];
+
   for (let p = 1; p <= doc.numPages; p += 1) {
     const page = await doc.getPage(p);
     const content = await page.getTextContent();
     const items = (content.items as Item[]).filter((it) => typeof it.str === "string");
     const pageText = layoutPage(items);
-    if (!pageText.trim()) emptyPages += 1;
-    pages.push(pageText);
-    onProgress?.(p, doc.numPages);
+    pageTexts.push(pageText);
+    if (usableCharCount(pageText) < MIN_TEXT_CHARS) needsOcr.push(p);
+    onProgress?.({ page: p, total: doc.numPages, stage: "text" });
   }
-  await doc.loadingTask.destroy();
-  return { text: joinPages(pages), pages: doc.numPages, emptyPages };
+
+  let ocrPages = 0;
+  try {
+    for (let i = 0; i < needsOcr.length; i += 1) {
+      const pageNumber = needsOcr[i];
+      onProgress?.({
+        page: pageNumber,
+        total: doc.numPages,
+        stage: "ocr",
+        ocrPage: i + 1,
+        ocrTotal: needsOcr.length,
+      });
+      const page = await doc.getPage(pageNumber);
+      const canvas = await renderPage(page);
+      const ocrText = await recognizeImageText(canvas, (progress) => {
+        onProgress?.({
+          page: pageNumber,
+          total: doc.numPages,
+          stage: "ocr",
+          ocrPage: i + 1,
+          ocrTotal: needsOcr.length,
+          detail: `${progress.status} ${Math.round(progress.progress * 100)}%`,
+        });
+      });
+      if (ocrText.trim()) {
+        pageTexts[pageNumber - 1] = ocrText;
+        ocrPages += 1;
+      }
+    }
+  } finally {
+    if (needsOcr.length) await terminateOcrWorker();
+    await doc.loadingTask.destroy();
+  }
+
+  const emptyPages = pageTexts.filter((text) => usableCharCount(text) < MIN_TEXT_CHARS).length;
+  return { text: joinPages(pageTexts), pages: doc.numPages, emptyPages, ocrPages };
+}
+
+function usableCharCount(text: string) {
+  return (text.match(/[\p{L}\p{N}]/gu) || []).length;
+}
+
+async function renderPage(page: PDFPageProxy) {
+  const viewport = page.getViewport({ scale: 2.4 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
+  const canvasContext = canvas.getContext("2d", { willReadFrequently: true });
+  if (!canvasContext) throw new Error("Could not create a canvas for OCR.");
+  canvasContext.fillStyle = "#ffffff";
+  canvasContext.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvas, canvasContext, viewport }).promise;
+  return canvas;
 }
 
 /** Group items into lines by baseline y, order lines top-to-bottom, split columns when a page has two. */
@@ -54,7 +121,6 @@ function layoutPage(items: Item[]): string {
     return { y: l.y, x: l.x, text: s.replace(/\s+/g, " ").trim() };
   }).filter((l) => l.text);
 
-  // Paragraph breaks: a vertical gap noticeably larger than the usual line pitch.
   const gaps: number[] = [];
   for (let i = 1; i < rendered.length; i += 1) gaps.push(rendered[i - 1].y - rendered[i].y);
   const sorted = [...gaps].filter((g) => g > 0).sort((a, b) => a - b);

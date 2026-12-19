@@ -3,20 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "postinstall": "node scripts/copy-ocr-assets.mjs",
+    "prebuild": "node scripts/copy-ocr-assets.mjs",
+    "dev": "node scripts/copy-ocr-assets.mjs && next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
     "check": "npm --prefix desktop run check",
-    "test": "npm --prefix desktop test",
-    "start": "npm --prefix desktop start",
-    "dev": "npm --prefix desktop start",
     "desktop": "npm --prefix desktop start",
     "desktop:install": "npm --prefix desktop install",
-    "web:dev": "next dev",
-    "web:build": "next build",
-    "web:start": "next start",
-    "web:lint": "eslint"
+    "desktop:check": "npm --prefix desktop run check"
   },
   "dependencies": {
-    "@ai-sdk/gateway": "^4.0.74",
-    "ai": "^7.0.92",
+    "@tesseract.js-data/eng": "^1.0.0",
     "kokoro-js": "^1.2.1",
     "next": "16.3.4",
     "pdfjs-dist": "^6.5.438",
@@ -26,7 +25,6 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
-    "@types/dom-speech-recognition": "^0.0.12",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
