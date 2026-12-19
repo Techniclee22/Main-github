@@ -7,7 +7,7 @@ const isolationHeaders = [
 
 const nextConfig: NextConfig = {
   // Cross-origin isolation lets onnxruntime-web run Kokoro on several WASM threads.
-  // Tesseract worker/core/traineddata are served same-origin from /tesseract.
+  // Tesseract, Piper, and ONNX Runtime files are served same-origin from /public.
   async headers() {
     return [
       {

@@ -1,14 +1,31 @@
 /// <reference lib="webworker" />
 // Kokoro-82M in a worker so synthesis never blocks the UI.
 import { KokoroTTS, env } from "kokoro-js";
+import { env as hubEnv } from "@huggingface/transformers";
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
 let tts: KokoroTTS | null = null;
 let loading: Promise<void> | null = null;
 
+// kokoro-js fetches voice embeddings from huggingface.co directly. Send those
+// through the same-origin proxy so a browser challenge cannot break playback.
+const nativeFetch = self.fetch.bind(self);
+self.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.startsWith("https://huggingface.co/")) {
+    const proxied = url.replace("https://huggingface.co/", `${self.location.origin}/api/hf/`);
+    return nativeFetch(proxied, init);
+  }
+  return nativeFetch(input, init);
+}) as typeof fetch;
+
 async function load() {
   if (tts) return;
   if (!loading) {
+    // Load through the app origin. Direct Hugging Face fetches can fail CORS
+    // or a browser challenge, and iPhone never starts this worker.
+    hubEnv.remoteHost = `${self.location.origin}/api/hf/`;
+    hubEnv.allowLocalModels = false;
     // q4 WASM. q4f16 previously produced NaN silence, so it stays unused.
     // Single-thread WASM keeps iOS Safari under its memory and SharedArrayBuffer limits.
     try {

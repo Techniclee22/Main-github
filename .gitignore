@@ -15,6 +15,11 @@
 /desktop/*.traineddata
 # Copied from node_modules at install/build so OCR stays same-origin
 /public/tesseract/
+# Piper voices, phonemizer, and ONNX Runtime copied or downloaded at install/build
+/public/piper/
+/public/phonemize/
+/public/ort/
+/.piper-download/
 
 # next.js
 /.next/

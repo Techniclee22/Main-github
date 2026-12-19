@@ -32,7 +32,7 @@ export const KOKORO_VOICES = [
 ] as const;
 
 export type KokoroVoiceId = (typeof KOKORO_VOICES)[number]["id"];
-export type VoiceEngine = "kokoro" | "device";
+export type VoiceEngine = "kokoro" | "piper" | "device";
 
 export function isKokoroVoice(id: string): id is KokoroVoiceId {
   return KOKORO_VOICES.some((voice) => voice.id === id);

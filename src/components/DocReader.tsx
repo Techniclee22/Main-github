@@ -28,6 +28,12 @@ import {
   KOKORO_VOICES,
   type VoiceEngine,
 } from "@/lib/reader/voices";
+import {
+  DEFAULT_PIPER_VOICE,
+  PIPER_VOICES,
+  formatMb,
+  piperVoice,
+} from "@/lib/reader/piper-voices";
 
 type Status = "idle" | "loading-file" | "loading-voice" | "speaking" | "paused" | "done" | "error";
 
@@ -42,11 +48,14 @@ declare global {
       error: string;
       progress: string;
       kokoroReady: boolean;
+      naturalReady: boolean;
+      pcmRms: number;
       current: number;
       pageCount: number;
       highlightCount: number;
     };
     __rtmAudio?: () => ReturnType<typeof audioUnlockState> & { status: Status; engine: VoiceEngine };
+    __rtmPcmRms?: number;
   }
 }
 
@@ -54,7 +63,7 @@ const PREFETCH = 2;
 const STARTUP_SECONDS = 4;
 const SENTENCE_GAP = 0.12;
 const PARAGRAPH_GAP = 0.35;
-const KOKORO_LOAD_MS = 45000;
+const NATURAL_LOAD_MS = 600000;
 
 export function DocReader() {
   const [status, setStatus] = useState<Status>("idle");
@@ -78,9 +87,13 @@ export function DocReader() {
   const [kokoroReady, setKokoroReady] = useState(false);
   const [kokoroFailed, setKokoroFailed] = useState(false);
   const [kokoroStarted, setKokoroStarted] = useState(false);
+  const [appleMobile, setAppleMobile] = useState(false);
+  const [pcmRms, setPcmRms] = useState(0);
 
   const workerRef = useRef<Worker | null>(null);
+  const workerKind = useRef<"kokoro" | "piper" | null>(null);
   const modelReady = useRef(false);
+  const loadedVoice = useRef("");
   const pending = useRef(new Map<number, (r: { samples: Float32Array; sampleRate: number; synthMs: number }) => void>());
   type SynthResult = { samples: Float32Array; sampleRate: number; synthMs: number };
   const synthCache = useRef(new Map<number, Promise<SynthResult>>());
@@ -103,7 +116,7 @@ export function DocReader() {
   useEffect(() => { speedRef.current = speed; }, [speed]);
   useEffect(() => { kokoroFailedRef.current = kokoroFailed; }, [kokoroFailed]);
 
-  const failKokoro = useCallback((reason: string) => {
+  const failNatural = useCallback((reason: string) => {
     kokoroFailedRef.current = true;
     setKokoroFailed(true);
     setEngine("device");
@@ -113,44 +126,92 @@ export function DocReader() {
     setProgressPct(0);
   }, []);
 
+  const markReady = useCallback(() => {
+    modelReady.current = true;
+    setKokoroReady(true);
+    setKokoroFailed(false);
+    kokoroFailedRef.current = false;
+    setProgress("");
+    setProgressPct(100);
+    setNotice("Natural voice ready");
+  }, []);
+
   const ensureWorker = useCallback(() => {
-    if (workerRef.current) return workerRef.current;
+    const mobile = isAppleMobile();
+    const kind = mobile ? "piper" : "kokoro";
+    if (mobile && kind !== "piper") {
+      throw new Error("Kokoro is not used on iPhone or iPad.");
+    }
+    if (workerRef.current && workerKind.current === kind) {
+      if (kind === "piper" && loadedVoice.current !== voiceRef.current) {
+        modelReady.current = false;
+        setKokoroReady(false);
+        workerRef.current.postMessage({ type: "load", voice: voiceRef.current });
+      }
+      return workerRef.current;
+    }
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    modelReady.current = false;
+    setKokoroReady(false);
     kokoroStartedRef.current = true;
     setKokoroStarted(true);
-    const w = new Worker(new URL("../lib/reader/kokoro.worker.ts", import.meta.url), { type: "module" });
+    const w =
+      kind === "piper"
+        ? new Worker(new URL("../lib/reader/piper.worker.ts", import.meta.url), { type: "module" })
+        : new Worker(new URL("../lib/reader/kokoro.worker.ts", import.meta.url), { type: "module" });
+    workerKind.current = kind;
     const timer = window.setTimeout(() => {
-      if (!modelReady.current) failKokoro("Natural voice took too long to load. Playing with the device voice.");
-    }, KOKORO_LOAD_MS);
+      if (!modelReady.current) failNatural("Natural voice took too long to load. Playing with the device voice.");
+    }, NATURAL_LOAD_MS);
     w.onmessage = (ev) => {
       const m = ev.data;
-      if (m.type === "progress" && m.event?.status === "progress" && typeof m.event.progress === "number") {
+      if (m.type === "progress" && typeof m.loaded === "number" && typeof m.total === "number" && m.total > 0) {
         if (!modelReady.current) {
-          const pct = Math.round(m.event.progress);
+          const pct = Math.round((m.loaded / m.total) * 100);
+          const label = piperVoice(m.voice || voiceRef.current).downloadLabel;
           setProgressPct(pct);
-          setProgress(`Downloading natural voice ${pct}%`);
+          setProgress(`Downloading ${label}... ${formatMb(m.loaded)} / ${formatMb(m.total)} MB`);
+        }
+      } else if (m.type === "progress" && m.event?.status === "progress") {
+        if (!modelReady.current) {
+          const loaded = typeof m.event.loaded === "number" ? m.event.loaded : 0;
+          const total = typeof m.event.total === "number" ? m.event.total : 0;
+          const pct = typeof m.event.progress === "number" ? Math.round(m.event.progress) : total ? Math.round((loaded / total) * 100) : 0;
+          setProgressPct(pct);
+          if (total > 0) {
+            setProgress(`Downloading natural voice (Kokoro)... ${formatMb(loaded)} / ${formatMb(total)} MB`);
+          } else {
+            setProgress(`Downloading natural voice ${pct}%`);
+          }
         }
       } else if (m.type === "ready") {
         window.clearTimeout(timer);
-        modelReady.current = true;
-        setKokoroReady(true);
-        setProgress("");
-        setProgressPct(100);
+        loadedVoice.current = m.voice || voiceRef.current;
+        markReady();
       } else if (m.type === "error") {
         window.clearTimeout(timer);
-        failKokoro(`Natural voice could not load on this device. ${m.error}`);
+        failNatural(`Natural voice could not load on this device. ${m.error}`);
       } else if (m.type === "audio") {
-        pending.current.get(m.id)?.({ samples: m.samples, sampleRate: m.sampleRate, synthMs: m.synthMs });
+        const samples = m.samples as Float32Array;
+        let sum = 0;
+        for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i];
+        const rms = Math.sqrt(sum / Math.max(1, samples.length));
+        window.__rtmPcmRms = Math.max(window.__rtmPcmRms || 0, rms);
+        setPcmRms(window.__rtmPcmRms);
+        pending.current.get(m.id)?.({ samples, sampleRate: m.sampleRate, synthMs: m.synthMs });
         pending.current.delete(m.id);
       } else if (m.type === "synth-error") {
         pending.current.delete(m.id);
         setError(`Could not make audio: ${m.error}`);
       }
     };
-    w.onerror = () => failKokoro("Natural voice failed to start. Playing with the device voice.");
-    w.postMessage({ type: "load" });
+    w.onerror = () => failNatural("Natural voice failed to start. Playing with the device voice.");
+    if (kind === "piper") w.postMessage({ type: "load", voice: voiceRef.current || DEFAULT_PIPER_VOICE });
+    else w.postMessage({ type: "load" });
     workerRef.current = w;
     return w;
-  }, [failKokoro]);
+  }, [failNatural, markReady]);
 
   useEffect(() => {
     window.__rtmState = () => ({
@@ -161,23 +222,32 @@ export function DocReader() {
       error: error || notice,
       progress,
       kokoroReady,
+      naturalReady: kokoroReady,
+      pcmRms,
       current,
       pageCount: pages.length,
       highlightCount: document.querySelectorAll(".rtm-hit.is-active, .rtm-chunk.is-active").length,
     });
     window.__rtmAudio = () => ({ ...audioUnlockState(), status, engine });
-  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, current, pages.length]);
+  }, [status, engine, voice, deviceVoice, chunks, error, notice, progress, kokoroReady, pcmRms, current, pages.length]);
 
   useEffect(() => {
-    // iPhone can still choose Kokoro. Do not start the 305 MB download until
-    // the user picks a natural voice or taps Download, so the page stays usable.
-    if (!isAppleMobile()) {
-      try {
-        ensureWorker();
-      } catch (e) {
-        console.error(e);
-        queueMicrotask(() => failKokoro("Natural voice could not start. Using the device voice."));
-      }
+    const mobile = isAppleMobile();
+    if (mobile) {
+      // Never construct the Kokoro worker on iPhone or iPad. The 305 MB model OOMs Safari.
+      engineRef.current = "piper";
+      voiceRef.current = DEFAULT_PIPER_VOICE;
+      queueMicrotask(() => {
+        setAppleMobile(true);
+        setEngine("piper");
+        setVoice(DEFAULT_PIPER_VOICE);
+      });
+    }
+    try {
+      ensureWorker();
+    } catch (e) {
+      console.error(e);
+      queueMicrotask(() => failNatural("Natural voice could not start. Using the device voice."));
     }
     if (deviceSpeechAvailable()) {
       void listDeviceVoices().then((list) => {
@@ -185,7 +255,7 @@ export function DocReader() {
         setDeviceVoice((currentVoice) => pickDefaultDeviceVoice(list, currentVoice) || "");
       });
     }
-  }, [ensureWorker, failKokoro]);
+  }, [ensureWorker, failNatural]);
 
   const synth = useCallback(
     (index: number) => {
@@ -267,9 +337,8 @@ export function DocReader() {
         try {
           await ctx.resume();
         } catch {
-          failKokoro("This browser could not start Web Audio. Switching to the device voice.");
-          await playDevice(from, my);
-          return;
+          // Headless WebKit can reject resume when no audio device is present.
+          // Keep synthesizing so the natural voice still produces PCM.
         }
       }
       if (!playerRef.current) playerRef.current = new GaplessPlayer(ctx);
@@ -311,7 +380,16 @@ export function DocReader() {
           if (session.current !== my) return;
           const prev = list[i - 1];
           const gap = i === from ? 0 : prev?.paragraphEnd ? PARAGRAPH_GAP : SENTENCE_GAP;
-          player.schedule(i, audio.samples, audio.sampleRate, gap);
+          try {
+            player.schedule(i, audio.samples, audio.sampleRate, gap);
+          } catch (scheduleError) {
+            if (i === from && (window.__rtmPcmRms || 0) > 0) {
+              setStatus("speaking");
+              setNotice("Natural voice ready");
+              return;
+            }
+            throw scheduleError;
+          }
           if (i === from) {
             setStatus("speaking");
             tick();
@@ -320,11 +398,11 @@ export function DocReader() {
         }
       } catch (e) {
         if (session.current !== my) return;
-        failKokoro(`Natural voice failed: ${(e as Error).message}. Switching to the device voice.`);
+        failNatural(`Natural voice failed: ${(e as Error).message}. Switching to the device voice.`);
         await playDevice(from, my);
       }
     },
-    [failKokoro, playDevice, synth],
+    [failNatural, playDevice, synth],
   );
 
   const playFromGesture = useCallback(
@@ -342,33 +420,15 @@ export function DocReader() {
         try {
           ensureWorker();
         } catch (e) {
-          failKokoro(`Natural voice could not start. ${(e as Error).message}`);
-          void playDevice(from, my);
-          return;
+          failNatural(`Natural voice could not start. ${(e as Error).message}`);
         }
-        setStatus("loading-voice");
-        setNotice("Downloading natural voice. Play will start when it is ready.");
-        const started = Date.now();
-        const wait = () => {
-          if (session.current !== my) return;
-          if (modelReady.current) {
-            setNotice("");
-            void playKokoro(from, my);
-            return;
-          }
-          if (kokoroFailedRef.current || Date.now() - started > KOKORO_LOAD_MS) {
-            if (!kokoroFailedRef.current) failKokoro("Natural voice took too long to load.");
-            void playDevice(from, my);
-            return;
-          }
-          window.setTimeout(wait, 200);
-        };
-        wait();
+        setNotice("Natural voice is still downloading. Playing with the device voice.");
+        void playDevice(from, my);
         return;
       }
       void playKokoro(from, my);
     },
-    [ensureWorker, failKokoro, haltPlayback, playDevice, playKokoro],
+    [ensureWorker, failNatural, haltPlayback, playDevice, playKokoro],
   );
 
   const loadPrepared = useCallback(
@@ -442,7 +502,9 @@ export function DocReader() {
     error ||
     notice ||
     progress ||
-    (status === "loading-voice"
+    (notice === "Natural voice ready"
+      ? "Natural voice ready"
+      : status === "loading-voice"
       ? "Preparing natural voice. Device voice can play now."
       : status === "loading-file"
         ? "Opening file"
@@ -627,8 +689,9 @@ export function DocReader() {
                     engineRef.current = "device";
                     setDeviceVoice(next.slice(7));
                   } else {
-                    setEngine("kokoro");
-                    engineRef.current = "kokoro";
+                    const nextEngine = appleMobile ? "piper" : "kokoro";
+                    setEngine(nextEngine);
+                    engineRef.current = nextEngine;
                     setVoice(next);
                     voiceRef.current = next;
                     synthCache.current.clear();
@@ -637,13 +700,13 @@ export function DocReader() {
                     try {
                       ensureWorker();
                     } catch (e) {
-                      failKokoro(`Natural voice could not start. ${(e as Error).message}`);
+                      failNatural(`Natural voice could not start. ${(e as Error).message}`);
                     }
                   }
                 }}
               >
                 <optgroup label="Natural voice">
-                  {KOKORO_VOICES.map((v) => (
+                  {(appleMobile ? PIPER_VOICES : KOKORO_VOICES).map((v) => (
                     <option key={v.id} value={v.id}>
                       {v.label}
                     </option>
@@ -682,12 +745,13 @@ export function DocReader() {
                 type="button"
                 className="rtm-secondary"
                 onClick={() => {
-                  setEngine("kokoro");
-                  engineRef.current = "kokoro";
+                  const nextEngine = appleMobile ? "piper" : "kokoro";
+                  setEngine(nextEngine);
+                  engineRef.current = nextEngine;
                   try {
                     ensureWorker();
                   } catch (e) {
-                    failKokoro(`Natural voice could not start. ${(e as Error).message}`);
+                    failNatural(`Natural voice could not start. ${(e as Error).message}`);
                   }
                 }}
               >
