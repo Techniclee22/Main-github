@@ -130,7 +130,9 @@ export async function renderPdfPage(
   page: PDFPageProxy,
   canvas: HTMLCanvasElement,
   cssWidth: number,
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) return null;
   if (typeof window !== "undefined") {
     window.__rtmPdfRenders = (window.__rtmPdfRenders || 0) + 1;
   }
@@ -148,8 +150,18 @@ export async function renderPdfPage(
   canvasContext.fillStyle = "#ffffff";
   canvasContext.fillRect(0, 0, canvas.width, canvas.height);
   const task = page.render({ canvas, canvasContext, viewport });
-  await task.promise;
-  return task;
+  const cancel = () => task.cancel();
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    await task.promise;
+    return task;
+  } catch (error) {
+    const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+    if (signal?.aborted || name === "RenderingCancelledException") return null;
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 function installPdfPolyfills() {

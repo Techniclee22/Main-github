@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { sentenceBoxes, sentenceText, type DocumentModel, type PageSurface } from "@/lib/reader/document";
 import { renderPdfPage } from "@/lib/reader/pdf";
 
@@ -14,6 +14,18 @@ type Props = {
 };
 
 const MOBILE_CANVAS_CAP = 3;
+const MOBILE_RENDER_SETTLE_MS = 120;
+
+let renderSlot: Promise<void> = Promise.resolve();
+
+function enqueuePdfRender<T>(job: () => Promise<T>): Promise<T> {
+  const run = renderSlot.then(job, job);
+  renderSlot = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 export function PdfPages({ document, pdfDoc, current, follow, onSelectSentence }: Props) {
   const currentPage = current >= 0 ? document.sentences[current]?.page ?? 1 : 1;
@@ -128,32 +140,50 @@ function VisualPage({
     let cancelled = false;
     let drawing = Promise.resolve();
     let lastWidth = 0;
+    let settleTimer = 0;
+    let activePage: PDFPageProxy | null = null;
+    const abortController = new AbortController();
     const draw = () => {
       drawing = drawing
-        .then(async () => {
-          if (cancelled || !canvasRef.current) return;
-          const width = Math.max(280, Math.min(sheet.clientWidth, sheet.parentElement?.clientWidth || sheet.clientWidth));
-          if (width === lastWidth && canvasRef.current.dataset.rendered === "1") return;
-          lastWidth = width;
-          const pdfPage = await pdfDoc.getPage(page.pageNumber);
-          if (cancelled || !canvasRef.current) return;
-          await renderPdfPage(pdfPage, canvasRef.current, width);
-          if (!cancelled && canvasRef.current) canvasRef.current.dataset.rendered = "1";
-        })
+        .then(() =>
+          enqueuePdfRender(async () => {
+            if (cancelled || abortController.signal.aborted || !canvasRef.current) return;
+            const width = Math.max(280, Math.min(sheet.clientWidth, sheet.parentElement?.clientWidth || sheet.clientWidth));
+            if (width === lastWidth && canvasRef.current.dataset.rendered === "1") return;
+            lastWidth = width;
+            const pdfPage = await pdfDoc.getPage(page.pageNumber);
+            activePage = pdfPage;
+            if (cancelled || abortController.signal.aborted || !canvasRef.current) return;
+            const task = await renderPdfPage(pdfPage, canvasRef.current, width, abortController.signal);
+            if (!cancelled && task && canvasRef.current) canvasRef.current.dataset.rendered = "1";
+          }),
+        )
         .catch((error) => {
-          if (!cancelled) console.error(error);
+          if (!cancelled && !abortController.signal.aborted) console.error(error);
         });
     };
-    draw();
-    const observer = new ResizeObserver(() => {
+    const start = () => {
+      if (cancelled) return;
       draw();
-    });
-    observer.observe(sheet);
+      observer = new ResizeObserver(() => {
+        draw();
+      });
+      observer.observe(sheet);
+    };
+    let observer: ResizeObserver | null = null;
+    if (mobile) settleTimer = window.setTimeout(start, MOBILE_RENDER_SETTLE_MS);
+    else start();
     return () => {
       cancelled = true;
-      observer.disconnect();
+      if (settleTimer) window.clearTimeout(settleTimer);
+      abortController.abort();
+      observer?.disconnect();
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas.dataset.rendered = "0";
+      activePage?.cleanup();
     };
-  }, [page.kind, page.pageNumber, pdfDoc, shouldRender]);
+  }, [mobile, page.kind, page.pageNumber, pdfDoc, shouldRender]);
 
   useEffect(() => {
     if (!follow || current < 0) return;

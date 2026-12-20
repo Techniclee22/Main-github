@@ -163,6 +163,38 @@ const afterStop = await stopPage.evaluate(() => window.scrollY);
 assert.ok(afterStop > 200, `Stop jumped scroll back to ${afterStop}`);
 assert.ok(Math.abs(afterStop - scrolled) < 80, `Stop moved scroll from ${scrolled} to ${afterStop}`);
 await stopBrowser.close();
+
+const scrollBrowser = await launch();
+const scrollPage = await scrollBrowser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+const scrollErrors = [];
+scrollPage.on("pageerror", (error) => scrollErrors.push(String(error)));
+scrollPage.on("console", (message) => {
+  if (message.type() === "error") scrollErrors.push(message.text());
+});
+await scrollPage.goto(BASE, { waitUntil: "domcontentloaded" });
+await scrollPage.locator("#rtm-file").setInputFiles(multi);
+await scrollPage.waitForSelector("#rtm-pages [data-page='5']", { timeout: 30000 });
+for (const pageNumber of [2, 3, 4, 5, 4, 3, 2, 1, 5, 1]) {
+  await scrollPage.locator(`[data-page='${pageNumber}']`).scrollIntoViewIfNeeded();
+}
+await scrollPage.waitForTimeout(500);
+const settled = await scrollPage.evaluate(() => {
+  const canvases = [...document.querySelectorAll("canvas.rtm-canvas")].filter((canvas) => canvas.width > 0 && canvas.height > 0);
+  const visible = [...document.querySelectorAll("[data-page]")].find((sheet) => {
+    const rect = sheet.getBoundingClientRect();
+    return rect.bottom > 80 && rect.top < window.innerHeight - 80;
+  });
+  const canvas = visible?.querySelector("canvas.rtm-canvas");
+  return {
+    rendered: canvases.length,
+    page: visible?.getAttribute("data-page") || "",
+    ready: !!canvas && canvas.dataset.rendered === "1" && canvas.width > 0,
+  };
+});
+assert.equal(scrollErrors.length, 0, scrollErrors.join("\n"));
+assert.ok(settled.rendered > 0 && settled.rendered <= 3, `rendered canvases ${settled.rendered}`);
+assert.ok(settled.ready, `settled page ${settled.page} did not render`);
+await scrollBrowser.close();
 console.log("reader ui checks passed");
 
 async function assertOverlayMatchesCanvas(page, label) {
