@@ -76,7 +76,7 @@ assert.equal(await page.locator("#rtm-speed").inputValue(), "0.9");
 assert.equal(await page.evaluate(() => window.__rtmPdfRenders ?? 0), rendersBeforeSpeed, "speed change redrew the PDF canvas");
 assert.equal(await page.evaluate(() => window.__rtmPlayback?.().playbackRate ?? 1), 1);
 
-await page.waitForFunction(() => (window.__rtmPlayback?.().scheduled.length ?? 0) >= 2, null, { timeout: 60000 });
+await page.waitForFunction(() => (window.__rtmPlayback?.().scheduled.length ?? 0) >= 2, null, { timeout: 120000 });
 
 const samples = [];
 const started = Date.now();

@@ -701,8 +701,14 @@
       btn.type = "button";
       btn.className =
         "window-option" + (win.id === selected.id ? " is-selected" : "");
-      btn.innerHTML = `<img src="${win.thumbnail}" alt="" /><span></span>`;
-      btn.querySelector("span").textContent = win.name;
+      const thumb = document.createElement("img");
+      thumb.alt = "";
+      if (typeof win.thumbnail === "string" && win.thumbnail.startsWith("data:image/")) {
+        thumb.src = win.thumbnail;
+      }
+      const label = document.createElement("span");
+      label.textContent = win.name;
+      btn.append(thumb, label);
       btn.addEventListener("click", async () => {
         selected = { id: win.id, name: win.name };
         forceSelected = true;

@@ -2,18 +2,21 @@ import { NextRequest } from "next/server";
 
 export const runtime = "nodejs";
 
+const ALLOWED_PREFIXES = ["onnx-community/Kokoro-82M-v1.0-ONNX/"];
+
 // Same-origin proxy so desktop Kokoro can load when the browser is blocked
 // from fetching Hugging Face directly, and so COEP never depends on HF CORS.
 export async function GET(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
-  if (!path.length || path.some((part) => part === ".." || part.includes("\\"))) {
+  if (!allowedModelPath(path) || !allowedSearch(request.nextUrl.search)) {
     return new Response("Bad model path.", { status: 400 });
   }
 
   const upstreamUrl = `https://huggingface.co/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`;
   const upstream = await fetch(upstreamUrl, {
     redirect: "follow",
-    headers: { Accept: request.headers.get("accept") || "*/*" },
+    // Ask for the raw bytes so Content-Length matches the body we stream.
+    headers: { Accept: request.headers.get("accept") || "*/*", "Accept-Encoding": "identity" },
   });
 
   const headers = new Headers();
@@ -29,4 +32,17 @@ export async function GET(request: NextRequest, context: { params: Promise<{ pat
   headers.set("Cache-Control", "public, max-age=31536000, immutable");
 
   return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+function allowedModelPath(path: string[]) {
+  if (!path.length || path.some((part) => !part || part === "." || part === ".." || part.includes("\\") || part.includes("/"))) {
+    return false;
+  }
+  const joined = path.join("/");
+  return ALLOWED_PREFIXES.some((prefix) => joined.startsWith(prefix));
+}
+
+function allowedSearch(search: string) {
+  if (!search) return true;
+  return /^\?(download=(true|false)|raw=true)$/.test(search);
 }

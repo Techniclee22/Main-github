@@ -18,7 +18,6 @@ self.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   }
   return nativeFetch(input, init);
 }) as typeof fetch;
-
 async function load() {
   if (tts) return;
   if (!loading) {
@@ -26,11 +25,21 @@ async function load() {
     // or a browser challenge, and iPhone never starts this worker.
     hubEnv.remoteHost = `${self.location.origin}/api/hf/`;
     hubEnv.allowLocalModels = false;
+    // Transformers otherwise fetches the ONNX runtime from jsDelivr.
+    const hubWasm = (hubEnv as unknown as { backends?: { onnx?: { wasm?: { wasmPaths?: string; numThreads?: number } } } }).backends?.onnx?.wasm;
+    if (hubWasm) {
+      hubWasm.wasmPaths = "/ort/";
+      hubWasm.numThreads = 1;
+    }
     // q4 WASM. q4f16 previously produced NaN silence, so it stays unused.
     // Single-thread WASM keeps iOS Safari under its memory and SharedArrayBuffer limits.
     try {
-      const wasm = (env as unknown as { backends?: { onnx?: { wasm?: { numThreads: number } } } }).backends?.onnx?.wasm;
-      if (wasm) wasm.numThreads = 1;
+      const wasm = (env as unknown as { backends?: { onnx?: { wasm?: { numThreads: number; wasmPaths?: string } } } }).backends?.onnx?.wasm;
+      if (wasm) {
+        wasm.numThreads = 1;
+        // Same-origin runtime files. The worker cannot rely on a hashed bundler URL.
+        wasm.wasmPaths = "/ort/";
+      }
     } catch {
       // Older kokoro-js builds ignore thread caps.
     }

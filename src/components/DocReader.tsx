@@ -34,6 +34,10 @@ import {
   formatMb,
   piperVoice,
 } from "@/lib/reader/piper-voices";
+import { classifyFile, fileLimitMessage } from "@/lib/reader/limits";
+import { bindMediaSession, updateMediaSession } from "@/lib/reader/media-session";
+import { fingerprintBytes, fingerprintText, readProgress, writeProgress } from "@/lib/reader/progress";
+import { SAMPLE_NAME, SAMPLE_TEXT } from "@/lib/reader/sample";
 
 type Status = "idle" | "loading-file" | "loading-voice" | "speaking" | "paused" | "done" | "error";
 
@@ -103,6 +107,7 @@ export function DocReader() {
   const [lengthScale, setLengthScale] = useState(1);
   const [lastSynthText, setLastSynthText] = useState("");
   const [preparingSpeech, setPreparingSpeech] = useState(false);
+  const [resumedPage, setResumedPage] = useState(0);
 
   const workerRef = useRef<Worker | null>(null);
   const workerKind = useRef<"kokoro" | "piper" | null>(null);
@@ -123,12 +128,22 @@ export function DocReader() {
   const speedRef = useRef(DEFAULT_SPEED);
   const kokoroFailedRef = useRef(false);
   const kokoroStartedRef = useRef(false);
+  const docKeyRef = useRef("");
+  const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
+  const currentRef = useRef(-1);
+  const statusRef = useRef<Status>("idle");
+  const playFromGestureRef = useRef<(from?: number) => void>(() => {});
+  const pauseRef = useRef<() => void>(() => {});
+  const resumeRef = useRef<() => void>(() => {});
+  const stopRef = useRef<() => void>(() => {});
 
   useEffect(() => { chunksRef.current = chunks; }, [chunks]);
   useEffect(() => { engineRef.current = engine; }, [engine]);
   useEffect(() => { voiceRef.current = voice; }, [voice]);
   useEffect(() => { deviceVoiceRef.current = deviceVoice; }, [deviceVoice]);
   useEffect(() => { speedRef.current = speed; }, [speed]);
+  useEffect(() => { currentRef.current = current; }, [current]);
+  useEffect(() => { statusRef.current = status; }, [status]);
   useEffect(() => { kokoroFailedRef.current = kokoroFailed; }, [kokoroFailed]);
 
   const failNatural = useCallback((reason: string) => {
@@ -481,11 +496,15 @@ export function DocReader() {
   );
 
   const loadPrepared = useCallback(
-    (model: DocumentModel, doc: PDFDocumentProxy | null = null) => {
+    (model: DocumentModel, doc: PDFDocumentProxy | null = null, key = "") => {
       stop();
       if (imageUrlRef.current && imageUrlRef.current !== model.pages[0]?.imageUrl) {
         URL.revokeObjectURL(imageUrlRef.current);
       }
+      if (pdfDocRef.current && pdfDocRef.current !== doc) {
+        void destroyPdf(pdfDocRef.current);
+      }
+      pdfDocRef.current = doc;
       imageUrlRef.current = model.pages[0]?.imageUrl ?? null;
       const nextChunks = spokenSentences(model).map((sentence) => ({
         text: sentence.text,
@@ -499,14 +518,41 @@ export function DocReader() {
       setDocName(model.name);
       setError(nextChunks.length ? "" : "No readable text found.");
       setStatus("idle");
-      setCurrent(0);
+      docKeyRef.current = key;
+      const saved = key ? readProgress(key) : null;
+      if (saved && saved.sentenceId < nextChunks.length) {
+        const page = nextChunks[saved.sentenceId]?.page || saved.page;
+        setCurrent(saved.sentenceId);
+        setResumedPage(page);
+        setNotice(`Resumed at page ${page}`);
+        if (SPEED_OPTIONS.some((option) => option === saved.speed)) {
+          speedRef.current = saved.speed;
+          setSpeed(saved.speed);
+        }
+        if (saved.voice.startsWith("device:")) {
+          setEngine("device");
+          engineRef.current = "device";
+          setDeviceVoice(saved.voice.slice(7));
+        } else if (saved.voice) {
+          const nextEngine = isAppleMobile() ? "piper" : "kokoro";
+          setEngine(nextEngine);
+          engineRef.current = nextEngine;
+          setVoice(saved.voice);
+          voiceRef.current = saved.voice;
+        }
+      } else {
+        setCurrent(0);
+        setResumedPage(0);
+      }
     },
     [stop],
   );
 
   const loadText = useCallback(
     (text: string, name = "Pasted text") => {
-      loadPrepared(documentFromPlainText(text, name, "text"));
+      void fingerprintText(text, "text", name).then((key) => {
+        loadPrepared(documentFromPlainText(text, name, "text"), null, key);
+      });
     },
     [loadPrepared],
   );
@@ -515,16 +561,73 @@ export function DocReader() {
     window.__rtmLoadText = loadText;
   }, [loadText]);
 
+  useEffect(() => {
+    if (!docKeyRef.current || current < 0 || !chunks.length) return;
+    const page = chunks[current]?.page || 1;
+    const voiceId = engine === "device" ? `device:${deviceVoice}` : voice;
+    writeProgress(docKeyRef.current, { sentenceId: current, page, voice: voiceId, speed });
+  }, [chunks, current, deviceVoice, engine, speed, voice]);
+
+  useEffect(() => {
+    const page = chunks[Math.max(0, current)]?.page || 1;
+    const pageCount = readerDoc?.pages.length || 1;
+    const state = status === "speaking" || status === "loading-voice" ? "playing" : status === "paused" ? "paused" : "none";
+    updateMediaSession({ title: docName, page, pageCount, state });
+  }, [chunks, current, docName, readerDoc, status]);
+
+  useEffect(() => {
+    return bindMediaSession({
+      play: () => {
+        if (statusRef.current === "paused") resumeRef.current();
+        else playFromGestureRef.current(Math.max(0, currentRef.current));
+      },
+      pause: () => pauseRef.current(),
+      previous: () => playFromGestureRef.current(Math.max(0, (currentRef.current < 0 ? 0 : currentRef.current) - 1)),
+      next: () => {
+        const last = Math.max(0, chunksRef.current.length - 1);
+        playFromGestureRef.current(Math.min(last, Math.max(0, currentRef.current) + 1));
+      },
+      stop: () => stopRef.current(),
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (imageUrlRef.current) URL.revokeObjectURL(imageUrlRef.current);
+      if (pdfDocRef.current) void destroyPdf(pdfDocRef.current);
+    };
+  }, []);
+
   const openFile = useCallback(
     async (file: File) => {
       stop();
       setStatus("loading-file");
       setError("");
       setNotice("");
+      setResumedPage(0);
       try {
-        if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
+        const kind = classifyFile(file);
+        if (!kind) {
+          setError("This file type is not supported. Open a PDF, Word, text, or image file.");
+          setStatus("idle");
+          return;
+        }
+        const limitMessage = fileLimitMessage(file, kind);
+        if (limitMessage) {
+          setError(limitMessage);
+          setStatus("idle");
+          return;
+        }
+        if (file.size === 0) {
+          setError("This file is empty.");
+          setStatus("idle");
+          return;
+        }
+        const bytes = await file.arrayBuffer();
+        const key = await fingerprintBytes(bytes, file.size, kind);
+        if (kind === "pdf") {
           const { openPdf } = await import("@/lib/reader/pdf");
-          const res = await openPdf(await file.arrayBuffer(), file.name, (info) => {
+          const res = await openPdf(bytes, file.name, (info) => {
             if (info.stage === "ocr") {
               const extra = info.detail ? ` ${info.detail}` : "";
               setProgress(`OCR page ${info.ocrPage} of ${info.ocrTotal}${extra}`);
@@ -541,14 +644,14 @@ export function DocReader() {
             setStatus("idle");
             return;
           }
-          loadPrepared(res.model, res.doc);
-        } else if (/\.docx$/i.test(file.name) || file.type.includes("wordprocessingml")) {
+          loadPrepared(res.model, res.doc, key);
+        } else if (kind === "docx") {
           const { documentFromDocx } = await import("@/lib/reader/docx");
-          const model = await documentFromDocx(await file.arrayBuffer(), file.name);
+          const model = await documentFromDocx(bytes, file.name);
           setProgress("");
           setProgressPct(0);
-          loadPrepared(model);
-        } else if (file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(file.name)) {
+          loadPrepared(model, null, key);
+        } else if (kind === "image") {
           const { openImage } = await import("@/lib/reader/image");
           setProgress("Reading image");
           const model = await openImage(file, (info) => {
@@ -557,17 +660,41 @@ export function DocReader() {
           });
           setProgress("");
           setProgressPct(0);
-          loadPrepared(model);
+          loadPrepared(model, null, key);
         } else {
-          loadText(await file.text(), file.name);
+          const text = new TextDecoder().decode(bytes);
+          loadPrepared(documentFromPlainText(text, file.name, "text"), null, key);
         }
-      } catch (e) {
-        setError(`Could not open file: ${(e as Error).message}`);
+      } catch {
+        setError("Could not open this file. It may be damaged or incomplete.");
         setStatus("idle");
+        setProgress("");
+        setProgressPct(0);
       }
     },
-    [loadPrepared, loadText, stop],
+    [loadPrepared, stop],
   );
+
+  useEffect(() => {
+    playFromGestureRef.current = playFromGesture;
+    stopRef.current = stop;
+    pauseRef.current = () => {
+      if (statusRef.current !== "speaking" && statusRef.current !== "loading-voice") return;
+      if (engineRef.current === "device") pauseDeviceSpeech();
+      else void playerRef.current?.pause();
+      setPreparingSpeech(false);
+      setStatus("paused");
+    };
+    resumeRef.current = () => {
+      if (statusRef.current !== "paused") return;
+      unlockAudioFromGesture();
+      setPreparingSpeech(true);
+      if (engineRef.current === "device") resumeDeviceSpeech();
+      else void playerRef.current?.resume().catch(() => {});
+      setStatus("speaking");
+      window.setTimeout(() => setPreparingSpeech(false), 180);
+    };
+  }, [playFromGesture, stop]);
 
   const speaking = status === "speaking" || status === "loading-voice";
   const usingDevice = engine === "device";
@@ -622,11 +749,25 @@ export function DocReader() {
         <p className="rtm-kicker">Read to Me</p>
         <h1>{hasDoc ? docName : "Listen to a page"}</h1>
         {!hasDoc && <p>Tap any sentence to start reading there.</p>}
+        {!hasDoc && <p className="rtm-privacy">100% on-device — your files never leave your device.</p>}
       </header>
 
       {!hasDoc && (
         <section className="rtm-open">
-          <button className="rtm-primary" onClick={() => fileRef.current?.click()}>
+          <button
+            id="rtm-sample"
+            className="rtm-primary"
+            onClick={() => {
+              unlockAudioFromGesture();
+              void fingerprintText(SAMPLE_TEXT, "text", SAMPLE_NAME).then((key) => {
+                loadPrepared(documentFromPlainText(SAMPLE_TEXT, SAMPLE_NAME, "text"), null, key);
+                playFromGesture(Math.max(0, readProgress(key)?.sentenceId ?? 0));
+              });
+            }}
+          >
+            Try a sample
+          </button>
+          <button className="rtm-secondary" onClick={() => fileRef.current?.click()}>
             Open PDF, Word, text or image
           </button>
           <button className="rtm-secondary" onClick={() => setPasteOpen((v) => !v)}>
@@ -678,6 +819,31 @@ export function DocReader() {
         ) : null}
       </div>
 
+      {resumedPage > 0 && hasDoc ? (
+        <div className="rtm-resume">
+          <button
+            id="rtm-restart"
+            type="button"
+            className="rtm-secondary"
+            onClick={() => {
+              setResumedPage(0);
+              setCurrent(0);
+              setNotice("");
+              if (docKeyRef.current) {
+                writeProgress(docKeyRef.current, {
+                  sentenceId: 0,
+                  page: 1,
+                  voice: engine === "device" ? `device:${deviceVoice}` : voice,
+                  speed,
+                });
+              }
+            }}
+          >
+            Start from beginning
+          </button>
+        </div>
+      ) : null}
+
       {readerDoc && (readerDoc.kind === "pdf" || readerDoc.kind === "image") ? (
         <PdfPages
           document={readerDoc}
@@ -719,7 +885,7 @@ export function DocReader() {
               Prev
             </button>
             {!speaking && status !== "paused" ? (
-              <button id="rtm-read" className="rtm-primary" onClick={() => playFromGesture(0)}>
+              <button id="rtm-read" className="rtm-primary" onClick={() => playFromGesture(Math.max(0, current))}>
                 Play
               </button>
             ) : null}
@@ -871,8 +1037,15 @@ export function DocReader() {
           </div>
         </nav>
       )}
+
+      <p className="rtm-foot">100% on-device — your files never leave your device.</p>
     </main>
   );
+}
+
+function destroyPdf(doc: PDFDocumentProxy) {
+  const closer = doc as PDFDocumentProxy & { destroy?: () => Promise<void> };
+  return closer.destroy?.() ?? Promise.resolve();
 }
 
 function flowParagraphs(doc: DocumentModel) {

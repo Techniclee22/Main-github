@@ -87,9 +87,16 @@ async function cachedFetch(url: string, onProgress?: (loaded: number, total: num
 async function loadPhonemizeFactory() {
   if (phonemizeFactory) return phonemizeFactory;
   const source = await (await fetch("/phonemize/piper_phonemize.js")).text();
-  const cjs = { exports: {} as PhonemizeFactory | Record<string, never> };
-  const evaluate = new Function("module", "exports", `${source}\nreturn module.exports;`);
-  const factory = evaluate(cjs, cjs.exports) as PhonemizeFactory;
+  // Load the phonemizer as a module so the page CSP does not need unsafe-eval.
+  const wrapped = `${source}\nexport default createPiperPhonemize;\n`;
+  const moduleUrl = URL.createObjectURL(new Blob([wrapped], { type: "text/javascript" }));
+  let factory: PhonemizeFactory;
+  try {
+    const loaded = (await import(/* webpackIgnore: true */ moduleUrl)) as { default?: PhonemizeFactory };
+    factory = loaded.default as PhonemizeFactory;
+  } finally {
+    URL.revokeObjectURL(moduleUrl);
+  }
   if (typeof factory !== "function") throw new Error("Piper phonemizer failed to load.");
   phonemizeFactory = factory;
   return factory;

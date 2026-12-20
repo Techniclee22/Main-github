@@ -60,6 +60,20 @@ button, select, textarea { font: inherit; }
   line-height: 1.5;
 }
 
+.rtm-privacy, .rtm-foot {
+  margin: 14px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.rtm-foot { margin-top: 28px; }
+.rtm-resume {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 16px;
+}
 .rtm-open, .rtm-paste, .rtm-transport, .rtm-picks {
   display: flex;
   flex-wrap: wrap;

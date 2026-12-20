@@ -1,4 +1,4 @@
-const CACHE = "rtm-shell-v2";
+const CACHE = "rtm-shell-v4";
 const SHELL = [
   "/",
   "/manifest.webmanifest",
@@ -29,6 +29,10 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // Model and OCR downloads are large. Caching them clones the body and stalls first play.
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/piper/") || url.pathname.startsWith("/tesseract/") || url.pathname.startsWith("/ort/") || url.pathname.startsWith("/phonemize/")) {
+    return;
+  }
 
   if (request.mode === "navigate") {
     event.respondWith(
