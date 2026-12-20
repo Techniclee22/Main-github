@@ -9,12 +9,13 @@ type Props = {
   document: DocumentModel;
   pdfDoc: PDFDocumentProxy | null;
   current: number;
+  follow: boolean;
   onSelectSentence: (sentenceId: number) => void;
 };
 
 const MOBILE_CANVAS_CAP = 3;
 
-export function PdfPages({ document, pdfDoc, current, onSelectSentence }: Props) {
+export function PdfPages({ document, pdfDoc, current, follow, onSelectSentence }: Props) {
   const currentPage = current >= 0 ? document.sentences[current]?.page ?? 1 : 1;
   const [visible, setVisible] = useState<Record<number, boolean>>({});
   const [mobile, setMobile] = useState(false);
@@ -60,6 +61,7 @@ export function PdfPages({ document, pdfDoc, current, onSelectSentence }: Props)
           pdfDoc={pdfDoc}
           page={page}
           current={current}
+          follow={follow}
           pageCount={document.pages.length}
           shouldRender={page.kind === "image" || renderPages.has(page.pageNumber)}
           mobile={mobile}
@@ -76,6 +78,7 @@ function VisualPage({
   pdfDoc,
   page,
   current,
+  follow,
   pageCount,
   shouldRender,
   mobile,
@@ -86,6 +89,7 @@ function VisualPage({
   pdfDoc: PDFDocumentProxy | null;
   page: PageSurface;
   current: number;
+  follow: boolean;
   pageCount: number;
   shouldRender: boolean;
   mobile: boolean;
@@ -152,11 +156,11 @@ function VisualPage({
   }, [page.kind, page.pageNumber, pdfDoc, shouldRender]);
 
   useEffect(() => {
-    if (current < 0) return;
+    if (!follow || current < 0) return;
     const active = document.sentences[current];
     if (!active || active.page !== page.pageNumber) return;
     sheetRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [current, document.sentences, page.pageNumber]);
+  }, [current, document.sentences, follow, page.pageNumber]);
 
   const pageSentences = document.sentences.filter((sentence) => sentence.page === page.pageNumber);
   const aspect = page.width && page.height ? `${page.width} / ${page.height}` : undefined;

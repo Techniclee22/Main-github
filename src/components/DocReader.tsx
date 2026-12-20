@@ -102,6 +102,7 @@ export function DocReader() {
   const [synthSpeed, setSynthSpeed] = useState(1);
   const [lengthScale, setLengthScale] = useState(1);
   const [lastSynthText, setLastSynthText] = useState("");
+  const [preparingSpeech, setPreparingSpeech] = useState(false);
 
   const workerRef = useRef<Worker | null>(null);
   const workerKind = useRef<"kokoro" | "piper" | null>(null);
@@ -136,6 +137,7 @@ export function DocReader() {
     setEngine("device");
     engineRef.current = "device";
     setNotice(reason);
+    setPreparingSpeech(false);
     setProgress("");
     setProgressPct(0);
   }, []);
@@ -325,6 +327,7 @@ export function DocReader() {
     if (playerRef.current?.paused) void playerRef.current.resume().catch(() => {});
     cancelDeviceSpeech();
     synthCache.current.clear();
+    setPreparingSpeech(false);
   }, []);
 
   const stop = useCallback(() => {
@@ -343,6 +346,7 @@ export function DocReader() {
       if (session.current !== my) return;
       setCurrent(i);
       setSynthSpeed(speedRef.current);
+      if (i === from) setPreparingSpeech(false);
       try {
         await speakDeviceChunk(
           list[i].text,
@@ -390,7 +394,10 @@ export function DocReader() {
         const now = ctx.currentTime;
         // Prefetch and schedule must not move the highlight. Only the audio clock does.
         const active = activeChunkIndex(player.scheduled, now, from);
-        if (active >= 0) setCurrent(active);
+        if (active >= 0) {
+          setCurrent(active);
+          setPreparingSpeech(false);
+        }
         const allScheduled = player.scheduled.length === list.length - from;
         if (allScheduled && player.scheduled.length > 0 && now >= player.endTime) {
           setStatus("done");
@@ -452,6 +459,7 @@ export function DocReader() {
       const my = session.current;
       setCurrent(from);
       setLastSynthText(chunksRef.current[from]?.text || "");
+      setPreparingSpeech(true);
       setStatus("speaking");
       if (engineRef.current === "device" || kokoroFailedRef.current) {
         void playDevice(from, my);
@@ -566,10 +574,13 @@ export function DocReader() {
   const hasDoc = chunks.length > 0;
   const statusText =
     error ||
-    notice ||
     progress ||
+    (notice && notice !== "Natural voice ready" ? notice : "") ||
+    (preparingSpeech ? "Preparing speech…" : "") ||
     (notice === "Natural voice ready"
       ? "Natural voice ready"
+      : preparingSpeech
+      ? "Preparing speech…"
       : status === "loading-voice"
       ? "Preparing natural voice. Device voice can play now."
       : status === "loading-file"
@@ -672,6 +683,7 @@ export function DocReader() {
           document={readerDoc}
           pdfDoc={pdfDoc}
           current={current}
+          follow={status === "speaking" || status === "loading-voice" || status === "paused"}
           onSelectSentence={(sentenceId) => playFromGesture(sentenceId)}
         />
       ) : hasDoc && readerDoc ? (
@@ -714,14 +726,23 @@ export function DocReader() {
             {speaking ? (
               <button
                 id="rtm-pause"
-                className="rtm-secondary"
+                className={`rtm-secondary ${preparingSpeech ? "is-busy" : ""}`}
+                aria-busy={preparingSpeech}
                 onClick={async () => {
                   if (usingDevice) pauseDeviceSpeech();
                   else await playerRef.current?.pause();
+                  setPreparingSpeech(false);
                   setStatus("paused");
                 }}
               >
-                Pause
+                {preparingSpeech ? (
+                  <>
+                    <span className="rtm-pulse" aria-hidden="true" />
+                    Preparing
+                  </>
+                ) : (
+                  "Pause"
+                )}
               </button>
             ) : null}
             {status === "paused" ? (
@@ -730,9 +751,11 @@ export function DocReader() {
                 className="rtm-primary"
                 onClick={() => {
                   unlockAudioFromGesture();
+                  setPreparingSpeech(true);
                   if (usingDevice) resumeDeviceSpeech();
                   else void playerRef.current?.resume().catch(() => {});
                   setStatus("speaking");
+                  window.setTimeout(() => setPreparingSpeech(false), 180);
                 }}
               >
                 Resume

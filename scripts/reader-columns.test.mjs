@@ -18,8 +18,8 @@ const { layoutPage, orderPageLines } = await import(tmp);
 const { mergeLineBoxes } = await import("../src/lib/reader/document.ts");
 const { writeMultiPagePdf } = await import("./fixtures/write-multipage-pdf.mjs");
 
-function item(str, x, y, width = 80) {
-  return { str, transform: [1, 0, 0, 1, x, y], width, height: 12 };
+function item(str, x, y, width = 80, height = 12) {
+  return { str, transform: [1, 0, 0, 1, x, y], width, height };
 }
 
 test("two-column page reads the left column fully before the right column", () => {
@@ -82,6 +82,33 @@ test("banner, footer, and two columns stay in reading order on every page", asyn
       const columns = new Set(line.items.map((item) => (item.x < 300 ? "left" : "right")));
       if (!line.fullWidth) assert.equal(columns.size, 1, `merged across gutter: ${line.text}`);
     }
+  }
+});
+
+test("page 17 style heading and split subtitle do not collapse the column gutter", () => {
+  const items = [
+    item("III. THE DESECRATION", 168, 672, 276, 18),
+    item("FIRE MOUNT VARIANT", 118, 648, 182, 11),
+    item("by", 304, 648, 16, 11),
+    item("JASON MORNINGSTAR", 324, 648, 168, 11),
+    item("Left column first sentence.", 54, 600, 230),
+    item("Left column second sentence.", 54, 582, 230),
+    item("Left column third sentence.", 54, 564, 230),
+    item("Left column fourth sentence.", 54, 546, 230),
+    item("Right column first sentence.", 294, 600, 230),
+    item("Right column second sentence.", 294, 582, 230),
+    item("Right column third sentence.", 294, 564, 230),
+    item("Right column fourth sentence.", 294, 546, 230),
+    item("Running footer", 250, 36, 110, 10),
+  ];
+  const text = layoutPage(items, 612, 792);
+  const leftLast = text.indexOf("Left column fourth sentence.");
+  const rightFirst = text.indexOf("Right column first sentence.");
+  assert.ok(leftLast >= 0 && rightFirst > leftLast, text);
+  const lines = orderPageLines(items, 612, 792);
+  for (const line of lines) {
+    const sides = new Set(line.items.map((entry) => (entry.x < 280 ? "left" : "right")));
+    if (!line.fullWidth) assert.equal(sides.size, 1, `merged across gutter: ${line.text}`);
   }
 });
 

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { writeMultiPagePdf } from "./fixtures/write-multipage-pdf.mjs";
 
 const BASE = process.env.RTM_BASE || "http://127.0.0.1:3000";
 const PDF = new URL("./fixtures/two-column.pdf", import.meta.url);
@@ -137,6 +140,29 @@ await mobile.waitForFunction(() => {
 }, null, { timeout: 30000 });
 await assertOverlayMatchesCanvas(mobile, "mobile");
 await mobileBrowser.close();
+
+const stopBrowser = await launch();
+const stopPage = await stopBrowser.newPage({ viewport: { width: 390, height: 844 } });
+const multi = join(dirname(fileURLToPath(import.meta.url)), "fixtures/multi-page-columns.pdf");
+writeMultiPagePdf(multi, 5);
+await stopPage.goto(BASE, { waitUntil: "domcontentloaded" });
+await stopPage.waitForFunction(() => window.__rtmState?.().naturalReady, null, { timeout: 180000 });
+await stopPage.locator("#rtm-file").setInputFiles(multi);
+await stopPage.waitForSelector("#rtm-pages [data-page='5']", { timeout: 30000 });
+await stopPage.locator("[data-page='4']").scrollIntoViewIfNeeded();
+const page4Hit = stopPage.locator("[data-page='4'] .rtm-hit").first();
+await page4Hit.click();
+await stopPage.waitForFunction(() => window.__rtmState?.().status === "speaking" || window.__rtmState?.().status === "loading-voice", null, { timeout: 30000 });
+await stopPage.waitForTimeout(300);
+const scrolled = await stopPage.evaluate(() => window.scrollY);
+assert.ok(scrolled > 200, `expected to scroll down, got ${scrolled}`);
+await stopPage.locator("#rtm-stop").click();
+await stopPage.waitForFunction(() => window.__rtmState?.().status === "idle");
+await stopPage.waitForTimeout(400);
+const afterStop = await stopPage.evaluate(() => window.scrollY);
+assert.ok(afterStop > 200, `Stop jumped scroll back to ${afterStop}`);
+assert.ok(Math.abs(afterStop - scrolled) < 80, `Stop moved scroll from ${scrolled} to ${afterStop}`);
+await stopBrowser.close();
 console.log("reader ui checks passed");
 
 async function assertOverlayMatchesCanvas(page, label) {

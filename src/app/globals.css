@@ -91,6 +91,23 @@ button, select, textarea { font: inherit; }
   color: var(--accent-ink) !important;
 }
 .rtm-secondary { background: transparent !important; }
+.rtm-secondary.is-busy { color: var(--ink-soft); }
+.rtm-pulse {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: rtm-pulse 1s ease-in-out infinite;
+}
+@keyframes rtm-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rtm-pulse { animation: none; opacity: 0.8; }
+}
 .rtm-icon { min-width: 64px; }
 
 .rtm select {
