@@ -52,6 +52,7 @@ export function isPageNumberText(text: string) {
 export function normalizeSpeechText(text: string) {
   return text
     .replace(/\u00ad/g, "")
+    .replace(/[\u2010\u2011]/g, "-")
     .replace(/\uFB00/g, "ff")
     .replace(/\uFB01/g, "fi")
     .replace(/\uFB02/g, "fl")
@@ -76,7 +77,9 @@ export function sentenceText(doc: DocumentModel, sentenceId: number): string {
       out = text;
       continue;
     }
-    if (/[\p{L}]-$/u.test(out) && /^[\p{L}]/u.test(text)) out = `${out.slice(0, -1)}${text}`;
+    if (/[\p{L}][-\u2010\u2011]$/u.test(out) && /^[\p{Ll}]/u.test(text)) {
+      out = `${out.replace(/[-\u2010\u2011]$/u, "")}${text}`;
+    }
     else out = `${out} ${text}`;
   }
   return normalizeSpeechText(out).replace(/\s+/g, " ").trim();

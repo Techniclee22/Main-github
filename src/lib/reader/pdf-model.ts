@@ -40,7 +40,7 @@ export function wordsFromPdfPage(
   const words: WordToken[] = [];
   let paragraphId = startParagraphId;
   let selectableChars = 0;
-  let previous: { column: number; y: number } | null = null;
+  let previous: { column: number; y: number; lastWord: string } | null = null;
   const gaps: number[] = [];
   for (let i = 1; i < lines.length; i += 1) {
     if (lines[i].column === lines[i - 1].column) gaps.push(Math.abs(lines[i - 1].y - lines[i].y));
@@ -48,15 +48,25 @@ export function wordsFromPdfPage(
   const pitch = [...gaps].filter((gap) => gap > 0).sort((a, b) => a - b)[Math.floor(gaps.length / 2)] || 12;
 
   for (const line of lines) {
-    const kept = line.items.filter((item) => item.str.trim() && !isPageNumberText(item.str));
+    const kept = line.items.filter((item) => item.str.trim());
     if (!kept.length) continue;
-    if (
-      previous &&
-      (line.column !== previous.column || Math.abs(previous.y - line.y) > pitch * 1.6)
-    ) {
-      paragraphId += 1;
-    }
-    previous = { column: line.column, y: line.y };
+    const lineText = kept.map((item) => item.str).join(" ").replace(/\s+/g, " ").trim();
+    const lineBox = boxFromPdfItem(
+      {
+        x: Math.min(...kept.map((item) => item.x)),
+        y: Math.min(...kept.map((item) => item.y)),
+        w: Math.max(...kept.map((item) => item.x + item.w)) - Math.min(...kept.map((item) => item.x)),
+        h: Math.max(...kept.map((item) => item.h)),
+      },
+      viewport,
+    );
+    if (isPageNumberText(lineText) && (lineBox.y < 0.1 || lineBox.y > 0.9)) continue;
+    if (previous && startsNewParagraph(previous, line, kept, pitch)) paragraphId += 1;
+    previous = {
+      column: line.column,
+      y: line.y,
+      lastWord: kept[kept.length - 1]?.str.trim().split(/\s+/).pop() || "",
+    };
     for (const item of coalesceKerningRuns(kept)) {
       const box = boxFromPdfItem(item, viewport);
       const split = splitItemIntoWords(item.str, box, pageNumber, paragraphId, startWordId + words.length);
@@ -155,45 +165,197 @@ export function boxFromPdfItem(
 }
 
 export function orderOcrWords<T extends { text: string; box: NormBox }>(words: T[]): T[] {
-  const byLine = [...words].sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
-  if (byLine.length < 4) return byLine;
-  // Cluster line starts, not every word start. Later words on a line sit further right
-  // and must not look like a second column.
-  const lineStarts: number[] = [];
-  let lineY = -1;
-  for (const word of byLine) {
-    if (lineY < 0 || Math.abs(word.box.y - lineY) > Math.max(word.box.h, 0.012) * 0.7) {
-      lineStarts.push(word.box.x);
-      lineY = word.box.y;
+  const lines = visualLines(words);
+  const columns = detectOcrColumns(words);
+  if (columns.length < 2) return lines.flatMap((line) => line.words);
+  const ordered: T[] = [];
+  const pending = [...lines].sort((a, b) => a.centerY - b.centerY);
+  const flushColumns = (band: typeof lines) => {
+    for (let index = 0; index < columns.length; index += 1) {
+      const columnLines = band
+        .filter((line) => !line.fullWidth && line.column === index)
+        .sort((a, b) => a.centerY - b.centerY);
+      for (const line of columnLines) ordered.push(...line.words);
+    }
+    const loose = band.filter((line) => !line.fullWidth && line.column < 0).sort((a, b) => a.centerY - b.centerY);
+    for (const line of loose) ordered.push(...line.words);
+  };
+  let band: typeof lines = [];
+  for (const line of pending) {
+    line.column = columnForCenter(line, columns);
+    line.fullWidth = line.end - line.start >= 0.55 || crossesOcrGutter(line, columns);
+    if (line.fullWidth) {
+      flushColumns(band);
+      band = [];
+      ordered.push(...line.words);
+    } else {
+      band.push(line);
     }
   }
-  const starts = [...lineStarts].sort((a, b) => a - b);
-  const clusters: number[][] = [];
-  for (const start of starts) {
-    const last = clusters[clusters.length - 1];
-    if (!last || start - last[last.length - 1] > 0.12) clusters.push([start]);
-    else last.push(start);
-  }
-  const columns = clusters.filter((cluster) => cluster.length >= 2).map((cluster) => Math.min(...cluster));
-  if (columns.length < 2) return byLine;
-  return [...words].sort((a, b) => {
-    const col = (word: T) => {
-      let best = 0;
-      let dist = Infinity;
-      columns.forEach((start, index) => {
-        const d = Math.abs(word.box.x - start);
-        if (d < dist) {
-          best = index;
-          dist = d;
-        }
+  flushColumns(band);
+  return ordered;
+}
+
+function visualLines<T extends { text: string; box: NormBox }>(words: T[]) {
+  const lines: { words: T[]; centerY: number; start: number; end: number; column: number; fullWidth: boolean }[] = [];
+  for (const word of [...words].sort((a, b) => centerY(a.box) - centerY(b.box) || a.box.x - b.box.x)) {
+    const line = lines.find(
+      (candidate) => Math.abs(candidate.centerY - centerY(word.box)) <= Math.max(word.box.h, lineHeight(candidate)) * 0.55,
+    );
+    if (!line) {
+      lines.push({
+        words: [word],
+        centerY: centerY(word.box),
+        start: word.box.x,
+        end: word.box.x + word.box.w,
+        column: 0,
+        fullWidth: false,
       });
-      return best;
+      continue;
+    }
+    line.words.push(word);
+    line.centerY = line.words.reduce((sum, item) => sum + centerY(item.box), 0) / line.words.length;
+  }
+  const split: typeof lines = [];
+  for (const line of lines) {
+    line.words.sort((a, b) => a.box.x - b.box.x);
+    let run: T[] = [];
+    const flush = () => {
+      if (!run.length) return;
+      split.push({
+        words: run,
+        centerY: run.reduce((sum, item) => sum + centerY(item.box), 0) / run.length,
+        start: Math.min(...run.map((item) => item.box.x)),
+        end: Math.max(...run.map((item) => item.box.x + item.box.w)),
+        column: 0,
+        fullWidth: false,
+      });
+      run = [];
     };
-    const colA = col(a);
-    const colB = col(b);
-    if (colA !== colB) return colA - colB;
-    return a.box.y - b.box.y || a.box.x - b.box.x;
+    for (const word of line.words) {
+      const prev = run[run.length - 1];
+      if (prev && word.box.x - (prev.box.x + prev.box.w) > 0.08) flush();
+      run.push(word);
+    }
+    flush();
+  }
+  return split;
+}
+
+function linesInReadingOrder<T extends { text: string; box: NormBox }>(words: T[]) {
+  const lines: { words: T[]; centerY: number }[] = [];
+  for (const word of words) {
+    const last = lines[lines.length - 1];
+    const prev = last?.words[last.words.length - 1];
+    const sameLine =
+      last &&
+      prev &&
+      Math.abs(last.centerY - centerY(word.box)) <= Math.max(prev.box.h, word.box.h) * 0.55 &&
+      word.box.x + 0.01 >= prev.box.x;
+    if (!sameLine || !last) {
+      lines.push({ words: [word], centerY: centerY(word.box) });
+      continue;
+    }
+    last.words.push(word);
+    last.centerY = last.words.reduce((sum, item) => sum + centerY(item.box), 0) / last.words.length;
+  }
+  return lines;
+}
+
+function lineHeight(line: { words: { box: NormBox }[] }) {
+  return Math.max(...line.words.map((word) => word.box.h), 0.012);
+}
+
+function centerY(box: NormBox) {
+  return box.y + box.h / 2;
+}
+
+function detectOcrColumns(words: { box: NormBox }[]) {
+  if (words.length < 4) return [];
+  const bins = 200;
+  const covered = new Array<number>(bins + 1).fill(0);
+  for (const word of words) {
+    const start = Math.max(0, Math.floor(word.box.x * bins));
+    const end = Math.min(bins, Math.ceil((word.box.x + word.box.w) * bins));
+    for (let x = start; x < end; x += 1) covered[x] += 1;
+  }
+  const lineCount = visualLines(words.map((word) => ({ text: "", box: word.box }))).length;
+  const valley = Math.max(1, Math.floor(lineCount * 0.04));
+  const gutters: { start: number; end: number }[] = [];
+  let runStart = -1;
+  for (let x = 0; x <= bins; x += 1) {
+    const empty = x < bins && covered[x] <= valley;
+    if (empty && runStart < 0) runStart = x;
+    if ((!empty || x === bins) && runStart >= 0) {
+      // Word gaps inside a line are narrow. A column gutter has to be wider than that,
+      // and both sides need more than one word, or a space between "beta" and "gamma"
+      // looks like a second column.
+      if ((x - runStart) / bins >= 0.045) {
+        const leftCount = words.filter((word) => word.box.x + word.box.w / 2 < runStart / bins).length;
+        const rightCount = words.filter((word) => word.box.x + word.box.w / 2 > x / bins).length;
+        if (leftCount >= 2 && rightCount >= 2) gutters.push({ start: runStart / bins, end: x / bins });
+      }
+      runStart = -1;
+    }
+  }
+  if (!gutters.length) return [];
+  const bounds = [0, ...gutters.flatMap((gutter) => [gutter.start, gutter.end]), 1];
+  const columns: { start: number; end: number }[] = [];
+  for (let i = 0; i < bounds.length - 1; i += 2) {
+    const start = bounds[i];
+    const end = bounds[i + 1];
+    const members = words.filter((word) => {
+      const mid = word.box.x + word.box.w / 2;
+      return mid >= start && mid <= end;
+    });
+    if (members.length < 2) continue;
+    columns.push({
+      start: Math.min(...members.map((word) => word.box.x)),
+      end: Math.max(...members.map((word) => word.box.x + word.box.w)),
+    });
+  }
+  return columns.length >= 2 ? columns.sort((a, b) => a.start - b.start) : [];
+}
+
+function columnForCenter(
+  line: { start: number; end: number },
+  columns: { start: number; end: number }[],
+) {
+  const mid = (line.start + line.end) / 2;
+  const index = columns.findIndex((column) => mid >= column.start && mid <= column.end);
+  if (index >= 0) return index;
+  let best = 0;
+  let dist = Infinity;
+  columns.forEach((column, columnIndex) => {
+    const d = mid < column.start ? column.start - mid : mid > column.end ? mid - column.end : 0;
+    if (d < dist) {
+      best = columnIndex;
+      dist = d;
+    }
   });
+  return best;
+}
+
+function crossesOcrGutter(line: { start: number; end: number }, columns: { start: number; end: number }[]) {
+  for (let i = 0; i < columns.length - 1; i += 1) {
+    if (line.start < columns[i].end && line.end > columns[i + 1].start) return true;
+  }
+  return false;
+}
+
+function startsNewParagraph(
+  previous: { column: number; y: number; lastWord: string },
+  line: { column: number; y: number },
+  kept: { str: string }[],
+  pitch: number,
+) {
+  const gap = Math.abs(previous.y - line.y);
+  const columnChanged = line.column !== previous.column;
+  if (!columnChanged && gap <= pitch * 1.6) return false;
+  const firstWord = kept[0]?.str.trim().split(/\s+/)[0] || "";
+  const continues = !/[.!?:]["'”’)\]]*$/.test(previous.lastWord) && /^[\p{Ll}]/u.test(firstWord);
+  if (continues && (columnChanged || gap <= pitch * 2.1)) return false;
+  return true;
 }
 
 export function documentFromOcrWords(
@@ -224,18 +386,26 @@ export function wordsFromOcrBoxes(
   const ordered = coalesceOcrFragments(
     orderOcrWords(
       boxes
-        .filter((box) => box.text.trim() && !isPageNumberText(box.text))
+        .filter((box) => box.text.trim())
         .map((box) => ({ text: box.text.trim(), box: { x: box.x, y: box.y, w: box.w, h: box.h } })),
     ),
   );
+  const lines = linesInReadingOrder(ordered).filter((line) => {
+    const text = line.words.map((word) => word.text).join(" ");
+    return !(isPageNumberText(text) && (line.centerY < 0.1 || line.centerY > 0.9));
+  });
+  const pitches = lines.slice(1).map((line, index) => Math.abs(line.centerY - lines[index].centerY)).filter((gap) => gap > 0);
+  const pitch = [...pitches].sort((a, b) => a - b)[Math.floor(pitches.length / 2)] || 0.03;
   const words: WordToken[] = [];
   let paragraphId = startParagraphId;
   let previousY: number | null = null;
-  for (const item of ordered) {
-    if (previousY !== null && Math.abs(item.box.y - previousY) > 0.035) paragraphId += 1;
-    previousY = item.box.y;
-    const split = splitItemIntoWords(item.text, item.box, pageNumber, paragraphId, startWordId + words.length);
-    words.push(...split);
+  for (const line of lines) {
+    if (previousY !== null && Math.abs(line.centerY - previousY) > pitch * 1.6) paragraphId += 1;
+    previousY = line.centerY;
+    for (const item of line.words) {
+      const split = splitItemIntoWords(item.text, item.box, pageNumber, paragraphId, startWordId + words.length);
+      words.push(...split);
+    }
   }
   return words;
 }

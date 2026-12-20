@@ -138,6 +138,68 @@ test("kerning-split PDF items and ligatures speak as one word", () => {
   assert.equal(sentenceText(ligature, 0), "fighter");
 });
 
+test("OCR wrapped lines stay left to right inside each column", () => {
+  const words = [
+    { text: "Alpha", box: { x: 0.08, y: 0.2, w: 0.12, h: 0.03 } },
+    { text: "beta", box: { x: 0.22, y: 0.201, w: 0.1, h: 0.022 } },
+    { text: "gamma", box: { x: 0.34, y: 0.199, w: 0.12, h: 0.028 } },
+    { text: "continues", box: { x: 0.08, y: 0.26, w: 0.16, h: 0.024 } },
+    { text: "here.", box: { x: 0.26, y: 0.261, w: 0.1, h: 0.03 } },
+    { text: "Right", box: { x: 0.58, y: 0.2, w: 0.12, h: 0.03 } },
+    { text: "column", box: { x: 0.72, y: 0.2, w: 0.14, h: 0.025 } },
+    { text: "text.", box: { x: 0.58, y: 0.26, w: 0.1, h: 0.03 } },
+  ];
+  const model = documentFromOcrWords("columns.png", words, { pageNumber: 1, width: 800, height: 1000 });
+  assert.deepEqual(
+    model.words.map((word) => word.text),
+    ["Alpha", "beta", "gamma", "continues", "here.", "Right", "column", "text."],
+  );
+  assert.equal(sentenceText(model, 0), "Alpha beta gamma continues here.");
+});
+
+test("a PDF sentence can wrap from column 1 into column 2", () => {
+  const viewport = {
+    width: 612,
+    height: 792,
+    convertToViewportPoint: (x, y) => [x, 792 - y],
+  };
+  const items = [
+    { str: "Left column first sentence.", transform: [1, 0, 0, 1, 54, 640], width: 180, height: 12 },
+    { str: "Left column second sentence.", transform: [1, 0, 0, 1, 54, 610], width: 190, height: 12 },
+    { str: "The fighter moves", transform: [1, 0, 0, 1, 54, 120], width: 140, height: 12 },
+    { str: "into cover.", transform: [1, 0, 0, 1, 330, 640], width: 90, height: 12 },
+    { str: "Right column second sentence.", transform: [1, 0, 0, 1, 330, 610], width: 200, height: 12 },
+    { str: "Right column third sentence.", transform: [1, 0, 0, 1, 330, 580], width: 190, height: 12 },
+  ];
+  const extracted = wordsFromPdfPage(items, viewport, 1, 0, 0);
+  const doc = documentFromPdfPages("wrap.pdf", [
+    { pageNumber: 1, width: 612, height: 792, words: extracted.words, selectableChars: extracted.selectableChars },
+  ]);
+  const spoken = doc.sentences.map((sentence) => sentenceText(doc, sentence.id));
+  assert.ok(spoken.includes("The fighter moves into cover."), spoken.join(" | "));
+});
+
+test("body numbers stay in the sentence and margin page numbers drop", () => {
+  const viewport = {
+    width: 612,
+    height: 792,
+    convertToViewportPoint: (x, y) => [x, 792 - y],
+  };
+  const items = [
+    { str: "add", transform: [1, 0, 0, 1, 72, 500], width: 24, height: 12 },
+    { str: "1", transform: [1, 0, 0, 1, 102, 500], width: 8, height: 12 },
+    { str: "to", transform: [1, 0, 0, 1, 116, 500], width: 14, height: 12 },
+    { str: "Toughness.", transform: [1, 0, 0, 1, 136, 500], width: 70, height: 12 },
+    { str: "17", transform: [1, 0, 0, 1, 300, 28], width: 14, height: 10 },
+  ];
+  const extracted = wordsFromPdfPage(items, viewport, 1, 0, 0);
+  const doc = documentFromPdfPages("numbers.pdf", [
+    { pageNumber: 1, width: 612, height: 792, words: extracted.words, selectableChars: extracted.selectableChars },
+  ]);
+  assert.equal(sentenceText(doc, 0), "add 1 to Toughness.");
+  assert.equal(doc.words.some((word) => word.text === "17"), false);
+});
+
 test("image OCR words map into the document model", () => {
   const model = documentFromOcrWords(
     "scan.png",
