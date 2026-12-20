@@ -38,14 +38,15 @@ export async function openImage(
 
 async function drawImageFile(file: File) {
   const bitmap = await createImageBitmap(file);
+  const scale = bitmap.width < 1800 ? 1800 / Math.max(1, bitmap.width) : 1;
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, bitmap.width);
-  canvas.height = Math.max(1, bitmap.height);
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) throw new Error("Could not read this image.");
   context.fillStyle = "#ffffff";
   context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(bitmap, 0, 0);
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
   return canvas;
 }

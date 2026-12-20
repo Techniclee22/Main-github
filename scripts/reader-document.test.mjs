@@ -10,7 +10,7 @@ import {
   documentFromOcrWords,
   wordsFromPdfPage,
 } from "../src/lib/reader/pdf-model.ts";
-import { sentenceBoxes, sentenceText } from "../src/lib/reader/document.ts";
+import { documentFromWords, sentenceBoxes, sentenceText } from "../src/lib/reader/document.ts";
 import { documentFromDocx } from "../src/lib/reader/docx.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -106,6 +106,36 @@ test("docx adapter produces words and sentence spans", async () => {
   assert.ok(model.sentences.length >= 2);
   assert.equal(sentenceText(model, 0), "The harbour lights came on before the tide turned.");
   assert.equal(model.words[model.sentences[0].wordStart].text, "The");
+});
+
+test("kerning-split PDF items and ligatures speak as one word", () => {
+  const viewport = {
+    width: 612,
+    height: 792,
+    convertToViewportPoint: (x, y) => [x, 792 - y],
+  };
+  const items = [
+    { str: "f", transform: [1, 0, 0, 1, 72, 700], width: 4, height: 12 },
+    { str: "i", transform: [1, 0, 0, 1, 76, 700], width: 3.2, height: 12 },
+    { str: "gh", transform: [1, 0, 0, 1, 79.2, 700], width: 12, height: 12 },
+    { str: "ter", transform: [1, 0, 0, 1, 91.2, 700], width: 16, height: 12 },
+  ];
+  const extracted = wordsFromPdfPage(items, viewport, 1, 0, 0);
+  const splitDoc = documentFromPdfPages("kerning.pdf", [
+    { pageNumber: 1, width: 612, height: 792, words: extracted.words, selectableChars: extracted.selectableChars },
+  ]);
+  assert.equal(splitDoc.words.length, 1);
+  assert.equal(sentenceText(splitDoc, 0), "fighter");
+  assert.equal(sentenceText(splitDoc, 0).includes(" "), false);
+
+  const ligature = documentFromWords(
+    "ligature.pdf",
+    "pdf",
+    [{ pageNumber: 1, kind: "pdf", width: 612, height: 792 }],
+    [{ id: 0, text: "ﬁghter", page: 1, paragraphId: 0, box: { x: 0.1, y: 0.2, w: 0.2, h: 0.03 } }],
+  );
+  assert.equal(ligature.words[0].text, "fighter");
+  assert.equal(sentenceText(ligature, 0), "fighter");
 });
 
 test("image OCR words map into the document model", () => {

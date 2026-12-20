@@ -51,6 +51,7 @@ button, select, textarea { font: inherit; }
   font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.15;
+  overflow-wrap: anywhere;
 }
 .rtm-head p {
   margin: 10px 0 0;

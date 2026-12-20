@@ -57,7 +57,7 @@ export function wordsFromPdfPage(
       paragraphId += 1;
     }
     previous = { column: line.column, y: line.y };
-    for (const item of kept) {
+    for (const item of coalesceKerningRuns(kept)) {
       const box = boxFromPdfItem(item, viewport);
       const split = splitItemIntoWords(item.str, box, pageNumber, paragraphId, startWordId + words.length);
       words.push(...split);
@@ -81,6 +81,31 @@ export function documentFromPdfPages(
   }));
   const words = pages.flatMap((page) => page.words);
   return documentFromWords(name, kind, surfaces, words);
+}
+
+function coalesceKerningRuns<T extends { str: string; x: number; y: number; w: number; h: number }>(items: T[]): T[] {
+  const runs: T[] = [];
+  for (const item of items) {
+    const prev = runs[runs.length - 1];
+    const gap = prev ? item.x - (prev.x + prev.w) : Infinity;
+    const limit = prev ? Math.max(1.5, Math.min(prev.h, item.h) * 0.16) : 0;
+    const touching =
+      prev &&
+      gap <= limit &&
+      !/\s$/.test(prev.str) &&
+      !/^\s/.test(item.str);
+    if (!touching || !prev) {
+      runs.push({ ...item });
+      continue;
+    }
+    const right = Math.max(prev.x + prev.w, item.x + item.w);
+    prev.str = `${prev.str}${item.str}`;
+    prev.x = Math.min(prev.x, item.x);
+    prev.w = right - prev.x;
+    prev.h = Math.max(prev.h, item.h);
+    prev.y = Math.max(prev.y, item.y);
+  }
+  return runs;
 }
 
 export function splitItemIntoWords(
@@ -196,10 +221,12 @@ export function wordsFromOcrBoxes(
   startWordId: number,
   startParagraphId: number,
 ): WordToken[] {
-  const ordered = orderOcrWords(
-    boxes
-      .filter((box) => box.text.trim() && !isPageNumberText(box.text))
-      .map((box) => ({ text: box.text.trim(), box: { x: box.x, y: box.y, w: box.w, h: box.h } })),
+  const ordered = coalesceOcrFragments(
+    orderOcrWords(
+      boxes
+        .filter((box) => box.text.trim() && !isPageNumberText(box.text))
+        .map((box) => ({ text: box.text.trim(), box: { x: box.x, y: box.y, w: box.w, h: box.h } })),
+    ),
   );
   const words: WordToken[] = [];
   let paragraphId = startParagraphId;
@@ -211,4 +238,33 @@ export function wordsFromOcrBoxes(
     words.push(...split);
   }
   return words;
+}
+
+function coalesceOcrFragments<T extends { text: string; box: NormBox }>(items: T[]): T[] {
+  const runs: T[] = [];
+  for (const item of items) {
+    const prev = runs[runs.length - 1];
+    const sameLine = prev && Math.abs(prev.box.y - item.box.y) <= Math.max(prev.box.h, item.box.h) * 0.6;
+    const gap = prev ? item.box.x - (prev.box.x + prev.box.w) : Infinity;
+    const fragment = prev && looksLikeSplitFragment(prev.text, item.text);
+    if (!prev || !sameLine || !fragment || gap > Math.min(prev.box.h, item.box.h) * 0.08) {
+      runs.push({ ...item, box: { ...item.box } });
+      continue;
+    }
+    const right = Math.max(prev.box.x + prev.box.w, item.box.x + item.box.w);
+    const bottom = Math.max(prev.box.y + prev.box.h, item.box.y + item.box.h);
+    prev.text = `${prev.text}${item.text}`;
+    prev.box.x = Math.min(prev.box.x, item.box.x);
+    prev.box.y = Math.min(prev.box.y, item.box.y);
+    prev.box.w = right - prev.box.x;
+    prev.box.h = bottom - prev.box.y;
+  }
+  return runs;
+}
+
+function looksLikeSplitFragment(left: string, right: string) {
+  const a = left.replace(/[^\p{L}]/gu, "");
+  const b = right.replace(/[^\p{L}]/gu, "");
+  if (!a || !b) return false;
+  return a.length <= 3 || b.length <= 3;
 }

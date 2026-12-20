@@ -48,6 +48,17 @@ export function isPageNumberText(text: string) {
   return /^\d{1,4}$/.test(value) || /^page \d+( of \d+)?$/i.test(value);
 }
 
+/** Expand typographic ligatures and drop soft hyphens before speech. */
+export function normalizeSpeechText(text: string) {
+  return text
+    .replace(/\u00ad/g, "")
+    .replace(/\uFB00/g, "ff")
+    .replace(/\uFB01/g, "fi")
+    .replace(/\uFB02/g, "fl")
+    .replace(/\uFB03/g, "ffi")
+    .replace(/\uFB04/g, "ffl");
+}
+
 export function sentenceSpan(doc: DocumentModel, sentenceId: number) {
   return doc.sentences[sentenceId];
 }
@@ -59,7 +70,7 @@ export function sentenceText(doc: DocumentModel, sentenceId: number): string {
   const words = doc.words.slice(span.wordStart, span.wordEnd);
   let out = "";
   for (const word of words) {
-    const text = word.text.trim();
+    const text = normalizeSpeechText(word.text).trim();
     if (!text) continue;
     if (!out) {
       out = text;
@@ -68,7 +79,7 @@ export function sentenceText(doc: DocumentModel, sentenceId: number): string {
     if (/[\p{L}]-$/u.test(out) && /^[\p{L}]/u.test(text)) out = `${out.slice(0, -1)}${text}`;
     else out = `${out} ${text}`;
   }
-  return out.replace(/\s+/g, " ").trim();
+  return normalizeSpeechText(out).replace(/\s+/g, " ").trim();
 }
 
 /** Highlight rectangles derived only from the sentence's word boxes. */
@@ -135,7 +146,7 @@ export function documentFromWords(
   pages: PageSurface[],
   words: WordToken[],
 ): DocumentModel {
-  const numbered = words.map((word, id) => ({ ...word, id }));
+  const numbered = words.map((word, id) => ({ ...word, id, text: normalizeSpeechText(word.text) }));
   return {
     name,
     kind,
