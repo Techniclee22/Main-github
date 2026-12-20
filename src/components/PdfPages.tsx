@@ -162,41 +162,38 @@ function VisualPage({
   const aspect = page.width && page.height ? `${page.width} / ${page.height}` : undefined;
 
   return (
-    <figure
-      className="rtm-sheet"
-      ref={sheetRef}
-      data-page={page.pageNumber}
-      style={aspect ? { aspectRatio: aspect } : undefined}
-    >
-      {page.kind === "image" && page.imageUrl ? (
-        // OCR overlays sit on the original screenshot.
-        // eslint-disable-next-line @next/next/no-img-element
-        <img className="rtm-canvas" src={page.imageUrl} alt={document.name} data-rendered="1" />
-      ) : shouldRender ? (
-        <canvas ref={canvasRef} className="rtm-canvas" data-rendered="0" aria-label={`Page ${page.pageNumber}`} />
-      ) : (
-        <div className="rtm-canvas-placeholder" aria-hidden="true" />
-      )}
-      <div className="rtm-overlay">
-        {pageSentences.map((sentence) =>
-          sentenceBoxes(document, sentence.id).map((box, boxIndex) => (
-            <button
-              key={`${sentence.id}-${boxIndex}`}
-              type="button"
-              className={`rtm-hit ${sentence.id === current ? "is-active" : ""}`}
-              data-chunk={sentence.id}
-              data-sentence-id={sentence.id}
-              style={{
-                left: `${box.x * 100}%`,
-                top: `${box.y * 100}%`,
-                width: `${Math.max(box.w, 0.02) * 100}%`,
-                height: `${Math.max(box.h, 0.012) * 100}%`,
-              }}
-              onClick={() => onSelectSentence(sentence.id)}
-              aria-label={sentenceText(document, sentence.id)}
-            />
-          )),
+    <figure className="rtm-sheet" ref={sheetRef} data-page={page.pageNumber}>
+      <div className="rtm-stage" style={aspect ? { aspectRatio: aspect } : undefined}>
+        {page.kind === "image" && page.imageUrl ? (
+          // OCR overlays sit on the original screenshot.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="rtm-canvas" src={page.imageUrl} alt={document.name} data-rendered="1" />
+        ) : shouldRender ? (
+          <canvas ref={canvasRef} className="rtm-canvas" data-rendered="0" aria-label={`Page ${page.pageNumber}`} />
+        ) : (
+          <div className="rtm-canvas-placeholder" aria-hidden="true" />
         )}
+        <div className="rtm-overlay">
+          {pageSentences.map((sentence) =>
+            sentenceBoxes(document, sentence.id).map((box, boxIndex) => (
+              <button
+                key={`${sentence.id}-${boxIndex}`}
+                type="button"
+                className={`rtm-hit ${sentence.id === current ? "is-active" : ""}`}
+                data-chunk={sentence.id}
+                data-sentence-id={sentence.id}
+                style={{
+                  left: `${box.x * 100}%`,
+                  top: `${box.y * 100}%`,
+                  width: `${Math.max(box.w, 0.02) * 100}%`,
+                  height: `${Math.max(box.h, 0.012) * 100}%`,
+                }}
+                onClick={() => onSelectSentence(sentence.id)}
+                aria-label={sentenceText(document, sentence.id)}
+              />
+            )),
+          )}
+        </div>
       </div>
       <figcaption className="rtm-page-label">
         {page.pageNumber} / {pageCount}

@@ -117,6 +117,44 @@ assert.notEqual(await page.evaluate(() => window.__rtmState?.().status), "idle")
 assert.equal(await page.evaluate(() => window.__rtmPlayback?.().playbackRate), 1);
 await page.waitForFunction(() => window.__rtmState?.().synthSpeed === 1.5, null, { timeout: 30000 });
 
+await assertOverlayMatchesCanvas(page, "desktop");
 assert.deepEqual(errors, []);
 await browser.close();
+
+const mobileBrowser = await launch();
+const mobile = await mobileBrowser.newPage({
+  viewport: { width: 390, height: 844 },
+  isMobile: true,
+  hasTouch: true,
+  userAgent:
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+});
+await mobile.goto(BASE, { waitUntil: "domcontentloaded" });
+await mobile.locator("#rtm-file").setInputFiles(PDF.pathname);
+await mobile.waitForFunction(() => {
+  const canvas = document.querySelector("#rtm-pages canvas");
+  return !!canvas && canvas.dataset.rendered === "1" && canvas.width > 0;
+}, null, { timeout: 30000 });
+await assertOverlayMatchesCanvas(mobile, "mobile");
+await mobileBrowser.close();
 console.log("reader ui checks passed");
+
+async function assertOverlayMatchesCanvas(page, label) {
+  const delta = await page.evaluate(() => {
+    const canvas = document.querySelector("#rtm-pages canvas");
+    const overlay = document.querySelector("#rtm-pages .rtm-overlay");
+    if (!canvas || !overlay) return null;
+    const a = canvas.getBoundingClientRect();
+    const b = overlay.getBoundingClientRect();
+    return {
+      top: Math.abs(a.top - b.top),
+      left: Math.abs(a.left - b.left),
+      width: Math.abs(a.width - b.width),
+      height: Math.abs(a.height - b.height),
+    };
+  });
+  assert.ok(delta, `${label}: canvas and overlay should both be present`);
+  for (const key of ["top", "left", "width", "height"]) {
+    assert.ok(delta[key] <= 1, `${label}: overlay ${key} differs from canvas by ${delta[key]}px`);
+  }
+}

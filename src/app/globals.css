@@ -130,10 +130,11 @@ button, select, textarea { font: inherit; }
   border: 1px solid var(--line);
   box-shadow: 0 10px 30px rgba(24, 23, 23, 0.06);
 }
+.rtm-stage { position: relative; width: 100%; }
 .rtm-canvas, .rtm-canvas-placeholder { display: block; width: 100%; max-width: 100%; height: auto; }
 .rtm-canvas-placeholder { width: 100%; height: 100%; min-height: 180px; background: #fffdf8; }
 img.rtm-canvas { height: auto; }
-.rtm-overlay { position: absolute; inset: 0 0 28px 0; }
+.rtm-overlay { position: absolute; inset: 0; }
 .rtm-hit {
   position: absolute;
   min-height: 0 !important;
