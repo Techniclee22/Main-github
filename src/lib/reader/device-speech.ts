@@ -110,23 +110,34 @@ export async function speakDeviceChunk(
       : undefined;
     if (match) utterance.voice = match;
     utterance.rate = options.rate ?? 1;
-    utterance.onend = () => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(watchdog);
       if (liveUtterance === utterance) liveUtterance = null;
-      if (!signal.cancelled()) resolve();
+      if (error) reject(error);
+      else resolve();
+    };
+    // Some WebKit builds leave speaking=true and never fire end. Do not stall the queue.
+    const watchdogMs = Math.max(5000, Math.round((text.length * 180) / Math.max(0.5, options.rate ?? 1)));
+    const watchdog = window.setTimeout(() => finish(), watchdogMs);
+    utterance.onend = () => {
+      if (!signal.cancelled()) finish();
+      else finish();
     };
     utterance.onerror = (event) => {
-      if (liveUtterance === utterance) liveUtterance = null;
-      if (signal.cancelled() || event.error === "canceled" || event.error === "interrupted") resolve();
-      else reject(new Error(event.error || "Device speech failed."));
+      if (signal.cancelled() || event.error === "canceled" || event.error === "interrupted") finish();
+      else finish(new Error(event.error || "Device speech failed."));
     };
     if (signal.cancelled()) {
-      resolve();
+      finish();
       return;
     }
 
     const start = () => {
       if (signal.cancelled()) {
-        resolve();
+        finish();
         return;
       }
       try {
