@@ -45,6 +45,28 @@ for (const path of ["/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon
 }
 
 const browser = await launch();
+
+const delayed = await browser.newPage({ viewport: { width: 390, height: 844 } });
+await delayed.addInitScript(() => {
+  const orig = crypto.subtle.digest.bind(crypto.subtle);
+  crypto.subtle.digest = (...args) =>
+    new Promise((resolve, reject) => {
+      window.setTimeout(() => {
+        orig(...args).then(resolve, reject);
+      }, 1500);
+    });
+});
+await delayed.goto(BASE, { waitUntil: "domcontentloaded" });
+await delayed.waitForSelector("#rtm-sample");
+await delayed.waitForFunction(() => !!window.__rtmState);
+const delayedTap = Date.now();
+await delayed.locator("#rtm-sample").click();
+await delayed.waitForFunction(() => (window.__rtmState?.().chunks.length ?? 0) >= 2, null, { timeout: 800 });
+await delayed.waitForFunction(() => !!window.__rtmState?.().lastSynthText, null, { timeout: 800 });
+assert.ok(Date.now() - delayedTap < 1200, "sample playback waited on the document fingerprint");
+assert.match(await delayed.evaluate(() => window.__rtmState?.().lastSynthText || ""), /harbour lights/i);
+await delayed.close();
+
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 const errors = cspErrors(page);
 await page.goto(BASE, { waitUntil: "domcontentloaded" });

@@ -19,6 +19,7 @@ import {
   listDeviceVoices,
   pauseDeviceSpeech,
   pickDefaultDeviceVoice,
+  primeSpeechFromGesture,
   resumeDeviceSpeech,
   speakDeviceChunk,
   type DeviceVoice,
@@ -36,7 +37,14 @@ import {
 } from "@/lib/reader/piper-voices";
 import { classifyFile, fileLimitMessage } from "@/lib/reader/limits";
 import { bindMediaSession, updateMediaSession } from "@/lib/reader/media-session";
-import { fingerprintBytes, fingerprintText, readProgress, writeProgress } from "@/lib/reader/progress";
+import {
+  fingerprintBytes,
+  fingerprintText,
+  readCachedSampleKey,
+  readProgress,
+  writeCachedSampleKey,
+  writeProgress,
+} from "@/lib/reader/progress";
 import { SAMPLE_NAME, SAMPLE_TEXT } from "@/lib/reader/sample";
 
 type Status = "idle" | "loading-file" | "loading-voice" | "speaking" | "paused" | "done" | "error";
@@ -136,6 +144,7 @@ export function DocReader() {
   const pauseRef = useRef<() => void>(() => {});
   const resumeRef = useRef<() => void>(() => {});
   const stopRef = useRef<() => void>(() => {});
+  const sampleKeyRef = useRef("");
 
   useEffect(() => { chunksRef.current = chunks; }, [chunks]);
   useEffect(() => { engineRef.current = engine; }, [engine]);
@@ -307,6 +316,11 @@ export function DocReader() {
         setDeviceVoice((currentVoice) => pickDefaultDeviceVoice(list, currentVoice) || "");
       });
     }
+    sampleKeyRef.current = readCachedSampleKey();
+    void fingerprintText(SAMPLE_TEXT, "text", SAMPLE_NAME).then((key) => {
+      sampleKeyRef.current = key;
+      writeCachedSampleKey(key);
+    });
   }, [ensureWorker, failNatural]);
 
   const synth = useCallback(
@@ -490,6 +504,9 @@ export function DocReader() {
         void playDevice(from, my);
         return;
       }
+      // Piper/Kokoro speak later through Web Audio. Prime speechSynthesis now so a
+      // later device-voice fallback is allowed after this tap has ended.
+      primeSpeechFromGesture();
       void playKokoro(from, my);
     },
     [ensureWorker, failNatural, haltPlayback, playDevice, playKokoro],
@@ -759,10 +776,23 @@ export function DocReader() {
             className="rtm-primary"
             onClick={() => {
               unlockAudioFromGesture();
-              void fingerprintText(SAMPLE_TEXT, "text", SAMPLE_NAME).then((key) => {
-                loadPrepared(documentFromPlainText(SAMPLE_TEXT, SAMPLE_NAME, "text"), null, key);
-                playFromGesture(Math.max(0, readProgress(key)?.sentenceId ?? 0));
-              });
+              const key = sampleKeyRef.current;
+              const from = key ? (readProgress(key)?.sentenceId ?? 0) : 0;
+              loadPrepared(documentFromPlainText(SAMPLE_TEXT, SAMPLE_NAME, "text"), null, key);
+              playFromGesture(Math.max(0, from));
+              if (!key) {
+                void fingerprintText(SAMPLE_TEXT, "text", SAMPLE_NAME).then((resolved) => {
+                  sampleKeyRef.current = resolved;
+                  writeCachedSampleKey(resolved);
+                  docKeyRef.current = resolved;
+                  writeProgress(resolved, {
+                    sentenceId: Math.max(0, currentRef.current),
+                    page: chunksRef.current[Math.max(0, currentRef.current)]?.page || 1,
+                    voice: engineRef.current === "device" ? `device:${deviceVoiceRef.current}` : voiceRef.current,
+                    speed: speedRef.current,
+                  });
+                });
+              }
             }}
           >
             Try a sample

@@ -1,6 +1,8 @@
 // Device speechSynthesis playback, used while Kokoro downloads, when Kokoro
 // cannot load, or when the user picks a device voice.
 
+import { isAppleMobile } from "./audio-unlock";
+
 export type DeviceVoice = {
   id: string;
   name: string;
@@ -46,8 +48,42 @@ export function pickDefaultDeviceVoice(voices: DeviceVoice[], current?: string) 
   );
 }
 
+let liveUtterance: SpeechSynthesisUtterance | null = null;
+let speechUnlocked = false;
+let lastCancelAt = 0;
+
+function speechBusy() {
+  if (!deviceSpeechAvailable()) return false;
+  return window.speechSynthesis.speaking || window.speechSynthesis.pending;
+}
+
+/** iOS drops speak() unless the first utterance starts inside the tap handler. */
+export function primeSpeechFromGesture() {
+  if (!deviceSpeechAvailable() || speechUnlocked) return;
+  try {
+    window.speechSynthesis.resume();
+    const unlock = new SpeechSynthesisUtterance(" ");
+    unlock.volume = 0;
+    unlock.rate = 2;
+    unlock.onend = () => {
+      if (liveUtterance === unlock) liveUtterance = null;
+    };
+    liveUtterance = unlock;
+    window.speechSynthesis.speak(unlock);
+    speechUnlocked = true;
+  } catch {
+    // If the unlock utterance fails, the next real speak() still runs in-gesture when possible.
+  }
+}
+
 export function cancelDeviceSpeech() {
-  if (deviceSpeechAvailable()) window.speechSynthesis.cancel();
+  if (!deviceSpeechAvailable()) return;
+  // Safari can drop the utterance queued immediately after cancel(). Skip idle cancels.
+  if (speechBusy()) {
+    window.speechSynthesis.cancel();
+    lastCancelAt = Date.now();
+  }
+  liveUtterance = null;
 }
 
 export function pauseDeviceSpeech() {
@@ -75,9 +111,11 @@ export async function speakDeviceChunk(
     if (match) utterance.voice = match;
     utterance.rate = options.rate ?? 1;
     utterance.onend = () => {
+      if (liveUtterance === utterance) liveUtterance = null;
       if (!signal.cancelled()) resolve();
     };
     utterance.onerror = (event) => {
+      if (liveUtterance === utterance) liveUtterance = null;
       if (signal.cancelled() || event.error === "canceled" || event.error === "interrupted") resolve();
       else reject(new Error(event.error || "Device speech failed."));
     };
@@ -85,6 +123,29 @@ export async function speakDeviceChunk(
       resolve();
       return;
     }
-    window.speechSynthesis.speak(utterance);
+
+    const start = () => {
+      if (signal.cancelled()) {
+        resolve();
+        return;
+      }
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        // Resume is best-effort; speak() still needs to run.
+      }
+      liveUtterance = utterance;
+      window.speechSynthesis.speak(utterance);
+      speechUnlocked = true;
+    };
+
+    // After cancel(), iOS Safari can ignore a speak() in the same turn.
+    // The first utterance still starts inside the tap; later jumps can wait
+    // because the gesture restriction is already lifted.
+    if (isAppleMobile() && Date.now() - lastCancelAt < 250) {
+      window.setTimeout(start, 60);
+      return;
+    }
+    start();
   });
 }
