@@ -19,6 +19,7 @@ import {
   listDeviceVoices,
   pauseDeviceSpeech,
   pickDefaultDeviceVoice,
+  primeSpeechFromGesture,
   resumeDeviceSpeech,
   speakDeviceChunk,
   type DeviceVoice,
@@ -36,7 +37,14 @@ import {
 } from "@/lib/reader/piper-voices";
 import { classifyFile, fileLimitMessage } from "@/lib/reader/limits";
 import { bindMediaSession, updateMediaSession } from "@/lib/reader/media-session";
-import { fingerprintBytes, fingerprintText, readProgress, writeProgress } from "@/lib/reader/progress";
+import {
+  fingerprintBytes,
+  fingerprintText,
+  readCachedSampleKey,
+  readProgress,
+  writeCachedSampleKey,
+  writeProgress,
+} from "@/lib/reader/progress";
 import { SAMPLE_NAME, SAMPLE_TEXT } from "@/lib/reader/sample";
 
 type Status = "idle" | "loading-file" | "loading-voice" | "speaking" | "paused" | "done" | "error";
@@ -108,6 +116,7 @@ export function DocReader() {
   const [lastSynthText, setLastSynthText] = useState("");
   const [preparingSpeech, setPreparingSpeech] = useState(false);
   const [resumedPage, setResumedPage] = useState(0);
+  const [waitingForNatural, setWaitingForNatural] = useState(false);
 
   const workerRef = useRef<Worker | null>(null);
   const workerKind = useRef<"kokoro" | "piper" | null>(null);
@@ -136,6 +145,9 @@ export function DocReader() {
   const pauseRef = useRef<() => void>(() => {});
   const resumeRef = useRef<() => void>(() => {});
   const stopRef = useRef<() => void>(() => {});
+  const handoverToNaturalRef = useRef<() => void>(() => {});
+  const sampleKeyRef = useRef("");
+  const deviceFallbackRef = useRef(false);
 
   useEffect(() => { chunksRef.current = chunks; }, [chunks]);
   useEffect(() => { engineRef.current = engine; }, [engine]);
@@ -151,6 +163,8 @@ export function DocReader() {
     setKokoroFailed(true);
     setEngine("device");
     engineRef.current = "device";
+    deviceFallbackRef.current = false;
+    setWaitingForNatural(false);
     setNotice(reason);
     setPreparingSpeech(false);
     setProgress("");
@@ -165,6 +179,7 @@ export function DocReader() {
     setProgress("");
     setProgressPct(100);
     setNotice("Natural voice ready");
+    queueMicrotask(() => handoverToNaturalRef.current());
   }, []);
 
   const ensureWorker = useCallback(() => {
@@ -307,6 +322,11 @@ export function DocReader() {
         setDeviceVoice((currentVoice) => pickDefaultDeviceVoice(list, currentVoice) || "");
       });
     }
+    sampleKeyRef.current = readCachedSampleKey();
+    void fingerprintText(SAMPLE_TEXT, "text", SAMPLE_NAME).then((key) => {
+      sampleKeyRef.current = key;
+      writeCachedSampleKey(key);
+    });
   }, [ensureWorker, failNatural]);
 
   const synth = useCallback(
@@ -345,11 +365,17 @@ export function DocReader() {
     setPreparingSpeech(false);
   }, []);
 
+  const setDeviceFallback = useCallback((next: boolean) => {
+    deviceFallbackRef.current = next;
+    setWaitingForNatural(next);
+  }, []);
+
   const stop = useCallback(() => {
     haltPlayback();
+    setDeviceFallback(false);
     setCurrent(0);
     setStatus("idle");
-  }, [haltPlayback]);
+  }, [haltPlayback, setDeviceFallback]);
 
   const playDevice = useCallback(async (from = 0, my = session.current) => {
     const list = chunksRef.current;
@@ -370,6 +396,10 @@ export function DocReader() {
         );
       } catch (e) {
         if (session.current !== my) return;
+        if (deviceFallbackRef.current && !kokoroFailedRef.current) {
+          setNotice(`Device voice failed: ${(e as Error).message}. Waiting for the natural voice.`);
+          return;
+        }
         setError(`Device voice failed: ${(e as Error).message}`);
         setStatus("error");
         return;
@@ -477,6 +507,7 @@ export function DocReader() {
       setPreparingSpeech(true);
       setStatus("speaking");
       if (engineRef.current === "device" || kokoroFailedRef.current) {
+        setDeviceFallback(false);
         void playDevice(from, my);
         return;
       }
@@ -486,13 +517,18 @@ export function DocReader() {
         } catch (e) {
           failNatural(`Natural voice could not start. ${(e as Error).message}`);
         }
+        setDeviceFallback(true);
         setNotice("Natural voice is still downloading. Playing with the device voice.");
         void playDevice(from, my);
         return;
       }
+      // Piper/Kokoro speak later through Web Audio. Prime speechSynthesis now so a
+      // later device-voice fallback is allowed after this tap has ended.
+      setDeviceFallback(false);
+      primeSpeechFromGesture();
       void playKokoro(from, my);
     },
-    [ensureWorker, failNatural, haltPlayback, playDevice, playKokoro],
+    [ensureWorker, failNatural, haltPlayback, playDevice, playKokoro, setDeviceFallback],
   );
 
   const loadPrepared = useCallback(
@@ -678,9 +714,28 @@ export function DocReader() {
   useEffect(() => {
     playFromGestureRef.current = playFromGesture;
     stopRef.current = stop;
+    handoverToNaturalRef.current = () => {
+      if (!deviceFallbackRef.current) return;
+      if (engineRef.current === "device" || kokoroFailedRef.current) return;
+      const currentStatus = statusRef.current;
+      if (currentStatus !== "speaking" && currentStatus !== "loading-voice" && currentStatus !== "error" && currentStatus !== "paused") {
+        return;
+      }
+      if (currentStatus === "paused") return;
+      const from = Math.max(0, currentRef.current);
+      setDeviceFallback(false);
+      haltPlayback();
+      const my = session.current;
+      setCurrent(from);
+      setLastSynthText(chunksRef.current[from]?.text || "");
+      setPreparingSpeech(true);
+      setStatus("speaking");
+      primeSpeechFromGesture();
+      void playKokoro(from, my);
+    };
     pauseRef.current = () => {
       if (statusRef.current !== "speaking" && statusRef.current !== "loading-voice") return;
-      if (engineRef.current === "device") pauseDeviceSpeech();
+      if (engineRef.current === "device" || deviceFallbackRef.current) pauseDeviceSpeech();
       else void playerRef.current?.pause();
       setPreparingSpeech(false);
       setStatus("paused");
@@ -689,15 +744,21 @@ export function DocReader() {
       if (statusRef.current !== "paused") return;
       unlockAudioFromGesture();
       setPreparingSpeech(true);
-      if (engineRef.current === "device") resumeDeviceSpeech();
+      if (modelReady.current && deviceFallbackRef.current && engineRef.current !== "device") {
+        statusRef.current = "speaking";
+        setStatus("speaking");
+        handoverToNaturalRef.current();
+        return;
+      }
+      if (engineRef.current === "device" || deviceFallbackRef.current) resumeDeviceSpeech();
       else void playerRef.current?.resume().catch(() => {});
       setStatus("speaking");
       window.setTimeout(() => setPreparingSpeech(false), 180);
     };
-  }, [playFromGesture, stop]);
+  }, [haltPlayback, playFromGesture, playKokoro, setDeviceFallback, stop]);
 
   const speaking = status === "speaking" || status === "loading-voice";
-  const usingDevice = engine === "device";
+  const usingDevice = engine === "device" || waitingForNatural;
   const hasDoc = chunks.length > 0;
   const statusText =
     error ||
@@ -759,10 +820,23 @@ export function DocReader() {
             className="rtm-primary"
             onClick={() => {
               unlockAudioFromGesture();
-              void fingerprintText(SAMPLE_TEXT, "text", SAMPLE_NAME).then((key) => {
-                loadPrepared(documentFromPlainText(SAMPLE_TEXT, SAMPLE_NAME, "text"), null, key);
-                playFromGesture(Math.max(0, readProgress(key)?.sentenceId ?? 0));
-              });
+              const key = sampleKeyRef.current;
+              const from = key ? (readProgress(key)?.sentenceId ?? 0) : 0;
+              loadPrepared(documentFromPlainText(SAMPLE_TEXT, SAMPLE_NAME, "text"), null, key);
+              playFromGesture(Math.max(0, from));
+              if (!key) {
+                void fingerprintText(SAMPLE_TEXT, "text", SAMPLE_NAME).then((resolved) => {
+                  sampleKeyRef.current = resolved;
+                  writeCachedSampleKey(resolved);
+                  docKeyRef.current = resolved;
+                  writeProgress(resolved, {
+                    sentenceId: Math.max(0, currentRef.current),
+                    page: chunksRef.current[Math.max(0, currentRef.current)]?.page || 1,
+                    voice: engineRef.current === "device" ? `device:${deviceVoiceRef.current}` : voiceRef.current,
+                    speed: speedRef.current,
+                  });
+                });
+              }
             }}
           >
             Try a sample

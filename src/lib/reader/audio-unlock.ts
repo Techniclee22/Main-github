@@ -2,6 +2,7 @@
 // speechSynthesis synchronously inside the tap handler, before any await.
 
 type WebkitWindow = Window & { webkitAudioContext?: typeof AudioContext };
+type AudioSessionNavigator = Navigator & { audioSession?: { type: string } };
 
 let sharedCtx: AudioContext | null = null;
 let unlocked = false;
@@ -34,8 +35,19 @@ export function audioUnlockState() {
   };
 }
 
+function unlockPlaybackSession() {
+  try {
+    const session = (navigator as AudioSessionNavigator).audioSession;
+    // iPhone silent mode mutes Web Audio unless the page claims a playback session.
+    if (session && session.type !== "playback") session.type = "playback";
+  } catch {
+    // Older Safari builds do not expose audioSession.
+  }
+}
+
 /** Call synchronously from click/tap. Safe to call more than once. */
 export function unlockAudioFromGesture() {
+  unlockPlaybackSession();
   const ctx = getAudioContext();
   if (ctx) {
     if (ctx.state === "suspended") {

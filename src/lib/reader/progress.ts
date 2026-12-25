@@ -2,6 +2,7 @@
 // File bytes and document text never go into localStorage.
 
 const STORE_KEY = "rtm-progress-v1";
+const SAMPLE_KEY_STORE = "rtm-sample-key";
 const MAX_DOCS = 40;
 
 export type SavedProgress = {
@@ -24,6 +25,23 @@ export async function fingerprintText(text: string, kind: string, name: string) 
   const encoded = new TextEncoder().encode(`${kind}\n${name}\n${text}`);
   const digest = await crypto.subtle.digest("SHA-256", encoded);
   return `${kind}:${encoded.byteLength}:${hex(digest)}`;
+}
+
+export function readCachedSampleKey() {
+  try {
+    return localStorage.getItem(SAMPLE_KEY_STORE) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function writeCachedSampleKey(key: string) {
+  if (!key) return;
+  try {
+    localStorage.setItem(SAMPLE_KEY_STORE, key);
+  } catch {
+    // Private mode should not block reading.
+  }
 }
 
 export function readProgress(id: string): SavedProgress | null {
