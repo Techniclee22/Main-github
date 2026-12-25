@@ -230,7 +230,7 @@ function VisualPage({
         </div>
       </div>
       <figcaption className="rtm-page-label">
-        {page.pageNumber} / {pageCount}
+        Page {page.pageNumber} of {pageCount}
       </figcaption>
     </figure>
   );

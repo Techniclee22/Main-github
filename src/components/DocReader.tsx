@@ -217,7 +217,7 @@ export function DocReader() {
           const pct = Math.round((m.loaded / m.total) * 100);
           const label = piperVoice(m.voice || voiceRef.current).downloadLabel;
           setProgressPct(pct);
-          setProgress(`Downloading ${label}... ${formatMb(m.loaded)} / ${formatMb(m.total)} MB`);
+          setProgress(`Downloading ${label} voice... ${formatMb(m.loaded)} / ${formatMb(m.total)} MB`);
         }
       } else if (m.type === "progress" && m.event?.status === "progress") {
         if (!modelReady.current) {
@@ -226,7 +226,7 @@ export function DocReader() {
           const pct = typeof m.event.progress === "number" ? Math.round(m.event.progress) : total ? Math.round((loaded / total) * 100) : 0;
           setProgressPct(pct);
           if (total > 0) {
-            setProgress(`Downloading natural voice (Kokoro)... ${formatMb(loaded)} / ${formatMb(total)} MB`);
+            setProgress(`Downloading natural voice... ${formatMb(loaded)} / ${formatMb(total)} MB`);
           } else {
             setProgress(`Downloading natural voice ${pct}%`);
           }
@@ -665,8 +665,7 @@ export function DocReader() {
           const { openPdf } = await import("@/lib/reader/pdf");
           const res = await openPdf(bytes, file.name, (info) => {
             if (info.stage === "ocr") {
-              const extra = info.detail ? ` ${info.detail}` : "";
-              setProgress(`OCR page ${info.ocrPage} of ${info.ocrTotal}${extra}`);
+              setProgress(`Reading scanned page ${info.ocrPage} of ${info.ocrTotal}`);
               setProgressPct(Math.round(((info.ocrPage || 1) / (info.ocrTotal || 1)) * 100));
             } else {
               setProgress(`Reading PDF page ${info.page} of ${info.total}`);
@@ -676,7 +675,7 @@ export function DocReader() {
           setProgress("");
           setProgressPct(0);
           if (!res.model.sentences.length) {
-            setError("No readable text found in this PDF, even after OCR.");
+            setError("No readable text found in this PDF, even after reading the scanned pages.");
             setStatus("idle");
             return;
           }
@@ -691,7 +690,7 @@ export function DocReader() {
           const { openImage } = await import("@/lib/reader/image");
           setProgress("Reading image");
           const model = await openImage(file, (info) => {
-            setProgress(`OCR ${info.status} ${Math.round(info.progress * 100)}%`);
+            setProgress(`Reading image ${Math.round(info.progress * 100)}%`);
             setProgressPct(Math.round(info.progress * 100));
           });
           setProgress("");
@@ -767,23 +766,23 @@ export function DocReader() {
     (preparingSpeech ? "Preparing speech…" : "") ||
     (notice === "Natural voice ready"
       ? "Natural voice ready"
-      : preparingSpeech
-      ? "Preparing speech…"
       : status === "loading-voice"
-      ? "Preparing natural voice. Device voice can play now."
-      : status === "loading-file"
-        ? "Opening file"
-        : status === "done"
-          ? "Finished"
-          : status === "paused"
-            ? "Paused"
-            : status === "speaking"
-              ? usingDevice
-                ? "Playing with the device voice"
-                : "Playing"
-              : hasDoc
-                ? "Tap a sentence to start, or press Play"
-                : "Choose a file or paste text");
+        ? "Preparing natural voice. Device voice can play now."
+        : status === "loading-file"
+          ? "Opening file"
+          : status === "done"
+            ? "Finished"
+            : status === "paused"
+              ? "Paused"
+              : status === "speaking"
+                ? usingDevice
+                  ? "Playing with the device voice"
+                  : "Playing"
+                : hasDoc
+                  ? "Tap a sentence to start, or press Play"
+                  : "");
+  const showMeter =
+    (progressPct > 0 && progressPct < 100) || status === "loading-file" || status === "loading-voice";
 
   return (
     <main
@@ -807,17 +806,14 @@ export function DocReader() {
       }}
     >
       <header className="rtm-head">
-        <p className="rtm-kicker">Read to Me</p>
-        <h1>{hasDoc ? docName : "Listen to a page"}</h1>
-        {!hasDoc && <p>Tap any sentence to start reading there.</p>}
-        {!hasDoc && <p className="rtm-privacy">100% on-device — your files never leave your device.</p>}
+        <h1>{hasDoc ? docName : "Read to Me"}</h1>
       </header>
 
       {!hasDoc && (
         <section className="rtm-open">
           <button
             id="rtm-sample"
-            className="rtm-primary"
+            className={pasteOpen ? "rtm-secondary" : "rtm-primary"}
             onClick={() => {
               unlockAudioFromGesture();
               const key = sampleKeyRef.current;
@@ -865,6 +861,7 @@ export function DocReader() {
 
       {pasteOpen && !hasDoc && (
         <section className="rtm-paste">
+          <label htmlFor="rtm-paste">Text to read</label>
           <textarea
             id="rtm-paste"
             value={pasteText}
@@ -874,6 +871,7 @@ export function DocReader() {
           />
           <button
             className="rtm-primary"
+            disabled={!pasteText.trim()}
             onClick={() => {
               loadText(pasteText);
               setPasteOpen(false);
@@ -884,14 +882,16 @@ export function DocReader() {
         </section>
       )}
 
-      <div className="rtm-status-row" role="status">
-        <p className="rtm-status">{statusText}</p>
-        {(progressPct > 0 && progressPct < 100) || status === "loading-file" || status === "loading-voice" ? (
-          <div className="rtm-meter" aria-hidden="true">
-            <span style={{ width: `${Math.max(8, progressPct)}%` }} />
-          </div>
-        ) : null}
-      </div>
+      {statusText || showMeter ? (
+        <div className="rtm-status-row" role="status">
+          {statusText ? <p className="rtm-status">{statusText}</p> : null}
+          {showMeter ? (
+            <div className="rtm-meter" aria-hidden="true">
+              <span style={{ width: `${Math.max(8, progressPct)}%` }} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {resumedPage > 0 && hasDoc ? (
         <div className="rtm-resume">
@@ -956,7 +956,7 @@ export function DocReader() {
               aria-label="Previous sentence"
               onClick={() => playFromGesture(Math.max(0, (current < 0 ? 0 : current) - 1))}
             >
-              Prev
+              Previous
             </button>
             {!speaking && status !== "paused" ? (
               <button id="rtm-read" className="rtm-primary" onClick={() => playFromGesture(Math.max(0, current))}>
@@ -1086,7 +1086,7 @@ export function DocReader() {
                 ))}
               </select>
             </label>
-            {!kokoroReady && !kokoroFailed && (
+            {!kokoroReady && !kokoroFailed && !kokoroStarted && (
               <button
                 id="rtm-download-voice"
                 type="button"
@@ -1102,7 +1102,7 @@ export function DocReader() {
                   }
                 }}
               >
-                {kokoroStarted ? "Downloading natural voice" : "Download natural voice"}
+                Download natural voice
               </button>
             )}
             <button type="button" className="rtm-secondary" onClick={() => fileRef.current?.click()}>
@@ -1112,7 +1112,7 @@ export function DocReader() {
         </nav>
       )}
 
-      <p className="rtm-foot">100% on-device — your files never leave your device.</p>
+      <p className="rtm-privacy">100% on-device — your files never leave your device.</p>
     </main>
   );
 }

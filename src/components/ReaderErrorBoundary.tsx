@@ -17,9 +17,8 @@ export class ReaderErrorBoundary extends Component<Props, State> {
     return (
       <main className="rtm">
         <header className="rtm-head">
-          <p className="rtm-kicker">Read to Me</p>
           <h1>The reader stopped</h1>
-          <p>Something went wrong while opening or reading this page.</p>
+          <p>Reload to open the page again.</p>
         </header>
         <button className="rtm-primary" type="button" onClick={() => window.location.reload()}>
           Reload reader
