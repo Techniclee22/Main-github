@@ -30,6 +30,19 @@ Do not add a test that needs macOS `say`, Screen Recording, or a live Electron w
 | Device `speechSynthesis` fallback | `src/lib/reader/device-speech.ts` |
 | PWA manifest, icons, service worker | `public/manifest.webmanifest`, `public/sw.js`, `src/components/PwaRegister.tsx` |
 | COOP/COEP headers | `next.config.ts`, `vercel.json` |
+| Canonical URL, robots.txt, sitemap | `src/lib/site.ts`, `src/app/layout.tsx`, `src/app/robots.ts`, `src/app/sitemap.ts` |
+
+## Live-site checklist
+
+Apply this on Read to Me and on any new site we ship:
+
+- Pages are server rendered (the first HTML response includes the real page content).
+- The live domain has no `noindex` meta tag and no `x-robots-tag`. Preview `x-robots-tag: noindex` from Vercel is fine and must stay off production.
+- Each page has a self-referencing canonical on the live domain, never a staging or preview host. Keep `SITE_URL` in `src/lib/site.ts` as that live origin.
+- `/robots.txt` returns 200 and allows search and AI crawlers.
+- Any form on the site actually submits or otherwise completes its job.
+- The layout works on a phone-width viewport.
+- Do not weaken COOP, COEP, CSP, or the other security headers to satisfy this list.
 
 ## Do not
 

@@ -31,6 +31,8 @@ npm start
 
 This branch is draft/staging. Preview deploys use Next.js (`vercel.json` sets `"framework": "nextjs"`). Do not promote to production unless asked.
 
+The live site is [https://readtome.techniclee.co.nz](https://readtome.techniclee.co.nz). Canonical URLs, `robots.txt`, and the sitemap always point at that origin, including on preview deployments.
+
 The linked Vercel project was previously set to Astro, which made `astro build` fail. The Next.js framework override is required for preview builds.
 
 ## Checks
