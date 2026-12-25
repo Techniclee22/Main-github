@@ -36,18 +36,10 @@ button, select, textarea { font: inherit; }
 
 .rtm-drag { outline: 1px solid var(--accent); outline-offset: -10px; }
 
-.rtm-head { margin-bottom: 22px; }
-.rtm-kicker {
-  margin: 0 0 6px;
-  color: var(--accent);
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
+.rtm-head { margin-bottom: 18px; }
 .rtm-head h1 {
   margin: 0;
-  font-size: clamp(1.6rem, 4vw, 2.2rem);
+  font-size: clamp(1.45rem, 3.4vw, 1.9rem);
   font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.15;
@@ -60,13 +52,12 @@ button, select, textarea { font: inherit; }
   line-height: 1.5;
 }
 
-.rtm-privacy, .rtm-foot {
-  margin: 14px 0 0;
+.rtm-privacy {
+  margin: 28px 0 0;
   color: var(--ink-soft);
   font-size: 0.92rem;
   line-height: 1.45;
 }
-.rtm-foot { margin-top: 28px; }
 .rtm-resume {
   display: flex;
   flex-wrap: wrap;
@@ -82,6 +73,10 @@ button, select, textarea { font: inherit; }
 }
 
 .rtm-paste { flex-direction: column; align-items: stretch; margin-top: 16px; }
+.rtm-paste label {
+  color: var(--ink-soft);
+  font-size: 0.92rem;
+}
 .rtm-paste textarea {
   width: 100%;
   min-height: 10rem;
@@ -123,7 +118,11 @@ button, select, textarea { font: inherit; }
 @media (prefers-reduced-motion: reduce) {
   .rtm-pulse { animation: none; opacity: 0.8; }
 }
-.rtm-icon { min-width: 64px; }
+.rtm-icon { min-width: 76px; }
+.rtm button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
 
 .rtm select {
   min-height: 44px;
@@ -160,7 +159,7 @@ button, select, textarea { font: inherit; }
   overflow: hidden;
   background: var(--sheet);
   border: 1px solid var(--line);
-  box-shadow: 0 10px 30px rgba(24, 23, 23, 0.06);
+  box-shadow: 0 1px 0 rgba(24, 23, 23, 0.04);
 }
 .rtm-stage { position: relative; width: 100%; }
 .rtm-canvas, .rtm-canvas-placeholder { display: block; width: 100%; max-width: 100%; height: auto; }

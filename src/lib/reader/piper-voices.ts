@@ -4,19 +4,19 @@ export const PIPER_VOICES = [
   {
     id: "en_GB-alan-medium",
     label: "Alan (British male)",
-    downloadLabel: "British Male (Piper)",
+    downloadLabel: "British male",
     bytes: 31951609,
   },
   {
     id: "en_GB-northern_english_male-medium",
     label: "Northern English male",
-    downloadLabel: "Northern English Male (Piper)",
+    downloadLabel: "Northern English male",
     bytes: 18681752,
   },
   {
     id: "en_GB-alan-low",
     label: "Alan low (British male)",
-    downloadLabel: "British Male Low (Piper)",
+    downloadLabel: "British male low",
     bytes: 18657565,
   },
 ] as const;
